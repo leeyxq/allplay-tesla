@@ -2084,6 +2084,22 @@ static const char *root_base(void) {
     return (b && *b) ? b : "/tmp/allplay-tesla";
 }
 
+#ifndef ALLPLAY_HOSTED
+// Single-quoted into a root shell in prepare_appbox(). Allow only an
+// absolute path whose bytes cannot break out of those quotes.
+static bool deploy_path_safe(const char *path) {
+    if (!path || path[0] != '/' || strstr(path, "..")) return false;
+    for (const unsigned char *p = (const unsigned char *)path; *p; ++p) {
+        unsigned char c = *p;
+        bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                  (c >= '0' && c <= '9') || c == '/' || c == '.' || c == '_' ||
+                  c == '-' || c == '+';
+        if (!ok) return false;
+    }
+    return true;
+}
+#endif
+
 static void base_path(char *out, size_t cap, const char *rel) {
     snprintf(out, cap, "%s/%s", root_base(), rel);
 }
@@ -2244,10 +2260,18 @@ static bool prepare_appbox(void) {
             return false;
         }
         char cmd[8192];
-        snprintf(cmd, sizeof cmd,
+        int wrote = snprintf(cmd, sizeof cmd,
                  "rm -rf '%s' && cp -a '%s' '%s' && cp -a '%s' '%s/AllPlayView' "
                  "&& mount --bind '%s' '%s'",
                  overlay, ALLPLAY_UI, overlay, src, overlay, overlay, ALLPLAY_UI);
+        // The command is a shell. A deployment path with a quote, newline or
+        // `..` would escape the quotes and run as root. Refuse it instead.
+        if (wrote < 0 || (size_t)wrote >= sizeof cmd ||
+            !deploy_path_safe(overlay) || !deploy_path_safe(src)) {
+            logmsg("refusing AppBox shell setup for an unsafe path");
+            appbox_warned = true;
+            return false;
+        }
         int rc = system(cmd);
         if (rc == -1 || !WIFEXITED(rc) || WEXITSTATUS(rc) != 0) {
             if (!appbox_warned)
@@ -2687,7 +2711,16 @@ static int serve(void) {
         close(fd);
         return 1;
     }
+    // carplay-view runs as tesla. Other local users must not be able to
+    // enqueue radio changes. Root still can, via the owner permission.
     viewer_group = viewer ? viewer->pw_gid : getegid();
+    if ((viewer && chown(CONTROL_PATH, 0, viewer->pw_gid)) ||
+        chmod(CONTROL_PATH, viewer ? 0660 : 0600)) {
+        logmsg("restrict %s: %s", CONTROL_PATH, strerror(errno));
+        unlink(CONTROL_PATH);
+        close(fd);
+        return 1;
+    }
     char receiver_path[1024], view_path[1024];
     base_path(receiver_path, sizeof receiver_path, "bin/carplay-allplay");
     base_path(view_path, sizeof view_path, "bin/carplay-view");
@@ -2708,7 +2741,6 @@ static int serve(void) {
         close(fd);
         return 1;
     }
-    chmod(CONTROL_PATH, 0666);  // local clients: root and the tesla carplay-view
     logmsg("ready: %s", CONTROL_PATH);
     rootd_state_open();
 #ifndef ALLPLAY_HOSTED

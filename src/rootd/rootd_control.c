@@ -256,13 +256,20 @@ static void receive_one(bool *confirmed) {
         notify(wake);
         return;
     }
-    if (!strcmp(cmd, "bluetooth on")) atomic_store(&bluetooth, 1);
-    else if (!strcmp(cmd, "bluetooth off")) atomic_store(&bluetooth, 0);
-    else if (!strcmp(cmd, "hotspot on")) atomic_store(&hotspot, 1);
-    else if (!strcmp(cmd, "hotspot off")) atomic_store(&hotspot, 0);
-    else return;
-    rootd_reconnect_ready(false);
-    notify(wake);
+    if (!strcmp(cmd, "bluetooth on") || !strcmp(cmd, "bluetooth off") ||
+        !strcmp(cmd, "hotspot on") || !strcmp(cmd, "hotspot off")) {
+        // Root may use `allplay-rootd --request`. The UI user may not:
+        // only carplay-view is allowed to toggle the radios. Any other
+        // process running as that user is ignored.
+        if (cred.uid != 0 && !is_program(cred.pid, view_path)) return;
+        if (!strcmp(cmd, "bluetooth on")) atomic_store(&bluetooth, 1);
+        else if (!strcmp(cmd, "bluetooth off")) atomic_store(&bluetooth, 0);
+        else if (!strcmp(cmd, "hotspot on")) atomic_store(&hotspot, 1);
+        else atomic_store(&hotspot, 0);
+        rootd_reconnect_ready(false);
+        notify(wake);
+        return;
+    }
 }
 
 static void *read_loop(void *unused) {

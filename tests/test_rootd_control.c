@@ -335,8 +335,16 @@ int main(void) {
     submit(sender, PAIR PHONE);
     submit(sender, CANCEL);
     submit(sender, "hotspot on");
-    CHECK(take_wake(wake) == 1 && atomic_load(&beats) == previous);
-    CHECK(rootd_control_take(false) == 1 && !rootd_control_device(&command));
+    // A matching UID is not enough. Root may still toggle the radios; every
+    // other executable, including one running as the UI user, must not.
+    if (getuid() == 0) {
+        CHECK(take_wake(wake) == 1 && atomic_load(&beats) == previous);
+        CHECK(rootd_control_take(false) == 1 && !rootd_control_device(&command));
+    } else {
+        struct pollfd radio = {wake, POLLIN, 0};
+        CHECK(poll(&radio, 1, 0) == 0);
+        CHECK(rootd_control_take(false) == -1 && !rootd_control_device(&command));
+    }
     CHECK(!rootd_control_pair(&pairing));
     rootd_control_stop();
     // A matching UID with a different executable cannot change advanced settings.
