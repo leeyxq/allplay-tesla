@@ -72,16 +72,10 @@ def frame(process, drawable):
 
 
 def next_event(process, timeout=3):
-    # The park-video channel shares stdout with layout and touch events.
-    # Consume its periodic surface notifications without extending the deadline.
-    deadline = time.monotonic() + timeout
-    while select.select([process.stdout], [], [], max(0, deadline - time.monotonic()))[0]:
+    if select.select([process.stdout], [], [], timeout)[0]:
         line = process.stdout.readline().strip()
         assert line, "unexpected viewer EOF"
-        if not line.startswith(b"parkview "):
-            return line
-        _, window, pixmap = line.split()
-        assert window.isdigit() and pixmap.isdigit() and bool(int(window)) == bool(int(pixmap))
+        return line
     return None
 
 
@@ -1132,9 +1126,9 @@ def check_restore_settings():
     on, off = 0x21B667, 0xC7C9CD
     enabled, disabled = 0xE5F5EB, 0xEDEEF0
     # Centers measured from the bottom of the fully scrolled page.
-    switch, minus, plus = (1030, 214), (850, 134), (1030, 134)
+    switch, minus, plus = (1030, 294), (850, 214), (1030, 214)
     fixed_switch = (1030, switch[1] + 80)
-    geofence_switch = (1030, 54)
+    geofence_switch = (1030, 134)  # USB occupies the last row.
 
     def publish(atom, *values):
         data = (c.c_ulong * len(values))(*values)

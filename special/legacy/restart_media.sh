@@ -56,10 +56,6 @@ exe_matches() {
     esac
     return 1
 }
-# Keep diagnostics available even when the rest of the release cannot start.
-echo "Starting AllPlay USB diagnostics"
-./allplay-usb --background || echo "WARNING: USB diagnostics failed to start" >&2
-
 # Restore the PPID-1 whitelist in the factory runmode helper. The helper kills
 # every PPID-1 process it does not recognize at runlevel changes; after a
 # reboot its in-memory bind mount is gone, so patch orphaned_pids() here on
@@ -123,7 +119,6 @@ patch_runmode_helper() (
     fi
     echo "runmode_helper: installed AllPlay whitelist in orphaned_pids()"
 )
-# The USB task is already running even when media preflight fails.
 patch_runmode_helper allplay-usb "$@"
 
 for program in carplay-allplay carplay-view carplay-supervisor allplay-rootd; do

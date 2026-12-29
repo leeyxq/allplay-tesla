@@ -4,6 +4,8 @@
 #include "usb_export.h"
 #include "usb_mounts.h"
 #include "usb_logs.h"
+#include "../common/optional_services.h"
+#include <sys/prctl.h>
 
 #include <errno.h>
 #include <fcntl.h>
@@ -111,7 +113,12 @@ static void *log_loop(void *root) {
 
 int main(int argc, char **argv) {
     bool background = argc == 2 && !strcmp(argv[1], "--background");
-    if (argc != 1 && !background) {
+    bool managed = argc == 2 && !strcmp(argv[1], "--managed");
+    if (managed) {
+        pid_t parent = getppid();
+        if (parent == 1 || prctl(PR_SET_PDEATHSIG, SIGTERM) || parent != getppid()) return 1;
+    }
+    if (argc != 1 && !background && !managed) {
         fputs("usage: allplay-usb [--background]\n", stderr);
         return 2;
     }
@@ -130,6 +137,11 @@ int main(int argc, char **argv) {
 #endif
         int log = open(RUNTIME "allplay-usb.log", O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW, 0600);
         if (log >= 0) { dup2(log, STDERR_FILENO); close(log); }
+    }
+    if (managed) {
+        int flag = open(ALLPLAY_USB_FLAG, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0644);
+        if (flag < 0) return 1;
+        close(flag);
     }
     signal(SIGTERM, stop);
     signal(SIGINT, stop);

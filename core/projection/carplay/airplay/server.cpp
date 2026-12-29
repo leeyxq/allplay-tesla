@@ -102,7 +102,6 @@ bool Receiver::start(const ReceiverConfig& cfg, const core::PlatformServices& se
     sc.locationFix = cfg_.locationFix;
     sc.vehicleStatus = cfg_.vehicleStatus;
     sc.projectionServices = cfg_.projectionServices;
-    sc.parkVideo = cfg_.parkVideo;
     sc.width    = cfg_.width;
     sc.height   = cfg_.height;
     session_ = std::make_unique<Session>(sc);
@@ -159,7 +158,7 @@ bool Receiver::start(const ReceiverConfig& cfg, const core::PlatformServices& se
     // ---- 7) Bonjour advertisement (failure is non-fatal) ----
     if (cfg_.enableAvahi) {
         // Bonjour TXT features use "0x{low 32 bits}[,0x{high 32 bits}]" (per the protocol's features TXT format)
-        const uint64_t f = info_.features | ::allplay::ParkProtocol::additionalFeatures(cfg_.parkVideo.get());
+        const uint64_t f = info_.features;
         const uint32_t lo = uint32_t(f & 0xFFFFFFFFULL);
         const uint32_t hi = uint32_t(f >> 32);
         char feat[48];

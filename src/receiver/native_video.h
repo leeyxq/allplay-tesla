@@ -3,7 +3,6 @@
 #include "carplay_controls.h"
 #include <memory>
 #include <cstdint>
-struct _XDisplay;
 extern "C" {
 #include <libavutil/frame.h>
 }
@@ -23,8 +22,6 @@ public:
     AVBufferRef* device() const;
     // VA-API decode capability for the 8-bit HEVC Main UI stream only.
     bool supportsHevc() const;
-    _XDisplay* parkConnection();
-    static unsigned xErrorCount();
     void detach();
     bool attach(unsigned long window, unsigned long pixmap);
     bool present(const AVFrame* frame, bool fresh, bool split,

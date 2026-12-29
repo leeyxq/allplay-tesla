@@ -21,7 +21,6 @@
 #define CARPLAY_CONTROLS_CAIRO
 #include "carplay_controls.h"
 #include "layout_preferences.h"
-#include "park_channel.h"
 #include "settings.h"
 #include "view_stats.h"
 #ifdef ALLPLAY_PRESENT_CLOCK
@@ -45,13 +44,6 @@ typedef struct {
     CarplayDecoder decoder;
     CarplayCodec codec;
 } StatsHud;
-
-typedef struct {
-    Pixmap frame;
-    Atom atom;
-    int64_t deadline, next, controls_until;
-    int mode, pressed, position, duration;
-} ParkOverlay;
 
 typedef struct {
     Display *d;
@@ -81,7 +73,6 @@ typedef struct {
     CarplayDecoder decoder;
     CarplayCodec codec;
     StatsHud hud;
-    ParkOverlay park;
     bool pacing_off;
     Atom layout_atom, request_atom, touch_atom, restore_atom, fixed_size_atom, geofence_atom;
     Atom ota_atom, ota_status_atom;
@@ -258,7 +249,7 @@ static void layout(View *v, Size size, bool resize) {
     update_overlay(v);
     // Keep the old window intact while preparing the overlay and transform.
     if (resize) XResizeWindow(v->d, v->win, size.w, size.h);
-    if (!v->allplay || v->settings.open || v->park.mode) XClearWindow(v->d, v->win);
+    if (!v->allplay || v->settings.open) XClearWindow(v->d, v->win);
 }
 
 // Change the exposed margins and the toolbar together, only at a complete
@@ -295,7 +286,7 @@ enum { HUD_WIDTH = 272, HUD_MARGIN = 14, HUD_CHART_HEIGHT = 104, HUD_ROW_HEIGHT 
        HUD_HEIGHT = HUD_CHART_HEIGHT + HUD_ROW_COUNT * HUD_ROW_HEIGHT };
 
 static bool hud_visible(const View *v) {
-    return !v->park.mode && v->settings.show_stats && v->allplay && v->mapped && v->ready &&
+    return v->settings.show_stats && v->allplay && v->mapped && v->ready &&
            !v->area_deadline && !v->swap && !v->settings.open && !v->await_remap_frame &&
            v->window.w >= HUD_WIDTH + 2 * HUD_MARGIN && content_height(v) >= HUD_HEIGHT + 2 * HUD_MARGIN;
 }
@@ -454,8 +445,6 @@ static void present_hud(View *v, bool full) {
     if (!full) submit_region(v, x, HUD_MARGIN, HUD_WIDTH, HUD_HEIGHT);
 }
 
-static bool park_is_visible(const View *v);
-static void park_present(View *v);
 
 static void present(View *v) {
     // The receiver may already be writing the next area into its shared
@@ -466,7 +455,6 @@ static void present(View *v) {
                          0, 0, 0, 0, 0, 0, v->window.w, content_height(v));
         return;
     }
-    if (park_is_visible(v)) { park_present(v); return; }
     if (v->await_remap_frame) return;
     Rect r = v->fit;
     XRenderComposite(v->d, PictOpSrc, v->source, None, v->allplay ? v->back : v->target,
@@ -574,7 +562,6 @@ static void cancel_touch(View *v) {
     if (v->demo) chart(v);
 }
 
-#include "park_view.h"
 
 static void leave_image(View *v, int slot) {
     Finger *finger = &v->fingers[slot];
@@ -726,7 +713,7 @@ static void read_native_layout(View *v, bool initial) {
         update_overlay(v);
         if (!v->direct_video || v->settings.open) present(v);
         else if (old.position == SETTINGS_BELOW && v->allplay && v->mapped &&
-                 !v->await_remap_frame && !v->park.mode) {
+                 !v->await_remap_frame) {
             // Both strips are centered below the video. Erase the wider one
             // so dropping a button leaves no old glyphs behind.
             SettingsBar area = old.w > v->settings.bar.w ? old : v->settings.bar;
@@ -897,13 +884,6 @@ static bool settings_touch(View *v, int phase, long x, long y) {
 
 static void touch(View *v, int slot, long phase, long x, long y, long width, long height) {
     if (!v->ready || phase < DOWN || phase > CANCEL) return;
-    if (v->park.mode) {
-        if (slot) return;
-        if (phase == CANCEL || width <= 0 || height <= 0 || x < 0 || y < 0 ||
-            x >= width || y >= height || !park_is_visible(v)) v->park.pressed = 0;
-        else park_touch(v, phase, x * v->window.w / width, y * v->window.h / height);
-        return;
-    }
     if (phase == CANCEL || width <= 0 || height <= 0) {
         cancel_touch(v);
         return;
@@ -1034,7 +1014,6 @@ static void report_frame(View *v) {
 }
 
 static const char *hidden_reason(const View *v) {
-    if (v->park.mode) return "park_video";
     if (!v->mapped) return "unmapped";
     if (v->settings.open) return "settings";
     if (v->area_deadline || v->swap) return "resizing";
@@ -1135,11 +1114,6 @@ static int run(View *v, Atom close_atom, Atom protocols, Atom input) {
                     settings_clear_hotspot_info(&v->settings);
                     update_overlay(v);
                 }
-                if (v->park.next) {
-                    printf("parkview 0 0\n");
-                    v->park.next = 0;
-                    park_hide(v);
-                }
                 cancel_touch(v);
                 break;
             case FocusOut:
@@ -1169,10 +1143,6 @@ static int run(View *v, Atom close_atom, Atom protocols, Atom input) {
             case ClientMessage: {
                 long *m = ev.xclient.data.l;
                 if (ev.xclient.format != 32 || ev.xclient.window != v->win) break;
-                if (v->park.atom && ev.xclient.message_type == v->park.atom) {
-                    park_message(v, m);
-                    break;
-                }
                 if (ev.xclient.message_type == protocols && (Atom)m[0] == close_atom) return 0;
                 if (ev.xclient.message_type == input) touch(v, 0, m[0], m[1], m[2], m[3], m[4]);
                 if (ev.xclient.message_type == v->touch_atom &&
@@ -1181,7 +1151,7 @@ static int run(View *v, Atom close_atom, Atom protocols, Atom input) {
                     if ((m[0] & ALLPLAY_EXPAND_ONLY) && phase != CANCEL) {
                         // Only the viewer knows the current toolbar geometry.
                         // Keep handling moves/releases so dragging off cancels.
-                        if ((m[0] & ALLPLAY_SECOND) || !v->allplay || v->park.mode || v->settings.open ||
+                        if ((m[0] & ALLPLAY_SECOND) || !v->allplay || v->settings.open ||
                             v->fingers[1].pressed) break;
                         if (phase == DOWN) {
                             if (settings_hit(&v->settings, v->window.w, content_height(v), m[1], m[2])
@@ -1203,7 +1173,7 @@ static int run(View *v, Atom close_atom, Atom protocols, Atom input) {
                     bool area_changed = compact != v->compact;
                     if (area_changed) native_area(v, compact);
                     // The receiver has synchronized its writes to this pixmap.
-                    if (!v->park.mode && (!v->settings.open || area_changed)) present(v);
+                    if ((!v->settings.open || area_changed)) present(v);
                     int64_t now = view_time_us();
                     uint32_t age = (uint32_t)now - (uint32_t)m[4];
                     bool clock = m[3] & CARPLAY_DIRECT_CLOCK;
@@ -1275,7 +1245,6 @@ static int run(View *v, Atom close_atom, Atom protocols, Atom input) {
                 if (timeout < 0 || timeout > ms) timeout = ms;
             }
         }
-        park_tick(v, &timeout);
         publish_ota_switch(v, &timeout);
         XFlush(d);
 #ifdef ALLPLAY_PRESENT_CLOCK
@@ -1360,7 +1329,7 @@ static int run(View *v, Atom close_atom, Atom protocols, Atom input) {
         if (first && (v->preview_x || v->preview_y))
             XMoveWindow(d, v->win, v->preview_x, v->preview_y);
         v->ready = true;
-        if (!v->park.mode && (!v->settings.open || source_changed || area_changed)) present(v);
+        if ((!v->settings.open || source_changed || area_changed)) present(v);
         if (v->qtcar_native) report_present(v, timed, fresh, received);
         report_frame(v);
         if ((first || source_changed) && direct) {
@@ -1519,7 +1488,6 @@ int main(int argc, char **argv) {
     v.target = XRenderCreatePicture(d, v.win, fmt, 0, NULL);
     XRenderSetPictureFilter(d, v.source, FilterBilinear, NULL, 0);
     if (v.qtcar_native && v.allplay) {
-        v.park.atom = XInternAtom(d, PARK_FRAME_ATOM, False);
         v.fixed_size_atom = XInternAtom(d, ALLPLAY_FIXED_SIZE_ATOM, False);
         v.settings.fixed_size = allplay_read_fixed_size(d, v.fixed_size_atom);
         v.restore_atom = XInternAtom(d, ALLPLAY_RESTORE_ATOM, False);
@@ -1576,7 +1544,6 @@ int main(int argc, char **argv) {
     if (v.hud.picture) XRenderFreePicture(d, v.hud.picture);
     if (v.hud.underlay) XRenderFreePicture(d, v.hud.underlay);
     if (v.back) XRenderFreePicture(d, v.back);
-    if (v.park.frame) XFreePixmap(d, v.park.frame);
     if (v.overlay) XRenderFreePicture(d, v.overlay);
     XRenderFreePicture(d, v.source);
     // Pictures associated with a window are freed when that window is destroyed.

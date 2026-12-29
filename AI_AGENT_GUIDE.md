@@ -220,22 +220,14 @@ nm -D --defined-only build/release/inject/allplay_sched4.so | grep ' allplay_sch
 - **Qt 头文件**：需要目标固件的 Qt 4 头文件，目录中应包含 `QtCore/QObject`。200.11 使用 Qt 4.8.7；
   其他版本用 `-DALLPLAY_QT_VERSION=4.x.y` 传入实际版本。如果编译 `allplay_sched4.so`
   时 moc 不兼容，需要用该版本的 moc 重新生成 `special/appbox-inject/moc_allplay_sched4.cpp`。
-- **libavformat.a**：首次运行
-  `./scripts/build-ffmpeg.sh`，下载并校验 FFmpeg 6.1.5，生成
-  `third_party/ffmpeg/libavformat.a`。已有该文件时不会重复下载。
 - **MFi 身份文件（可选）**。车机优先使用可用的 MFi 芯片。仅在设置页提示缺少 MFi 身份时，
   将获授权的 `identity.pk8` 和 `certificate.p7b` 放到项目根目录的 `identity/`，重新打包部署。请勿提交这些文件。
-- **libcurl**：当前默认使用 `src/receiver/curl_stub.c` 生成同名 SONAME 桩库，
-  不需要复制固件 libcurl，也不要把桩库放进发布包。若要链接目标固件库，传
-  `-DALLPLAY_TARGET_CURL=/path/to/libcurl.so.4`，并把这个 libcurl 需要的
-  `libcares.so.2` 等依赖放在同一目录。
 
 ### 6.2 编译
 
 ```sh
 cd /path/to/allplay-tesla
 
-./scripts/build-ffmpeg.sh
 export QT4_INCLUDE=/absolute/path/to/qt4   # 含 QtCore/QObject
 ./scripts/build.sh --docker --jobs 4
 ```

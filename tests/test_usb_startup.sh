@@ -78,8 +78,7 @@ PY
         cat "$tmp/events" "$tmp/log" >&2
         exit 1
     fi
-    grep -Fx "USB stdout $1" "$tmp/log" >/dev/null
-    grep -Fx "USB stderr $1" "$tmp/log" >/dev/null
+    ! grep -q "USB stdout" "$tmp/log" || exit 1
     grep -Fx "$3" "$tmp/log" >/dev/null
     if [ "${4:-}" != no-log ]; then
         grep -Fx "restart_media exit=1" "$tmp/log" >/dev/null
@@ -87,8 +86,7 @@ PY
     fi
 }
 
-usb='allplay-usb --background
-keep allplay-usb'
+usb='keep allplay-usb'
 workers='carplay-allplay carplay-view carplay-supervisor allplay-rootd'
 for name in $workers; do
     ln -s allplay-usb "$tmp/bin/$name"
@@ -154,4 +152,4 @@ result = subprocess.run(args, cwd=base, env=env, timeout=5, capture_output=True,
 assert result.stdout == log.read_bytes() and result.stdout.endswith(b"restart_media exit=0\n")
 assert not list(base.glob(".restart_media.*"))
 PY
-echo 'PASS USB startup priority, session preservation and restart logs'
+echo 'PASS USB default off, session preservation and restart logs'

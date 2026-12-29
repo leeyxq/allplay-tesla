@@ -87,7 +87,7 @@ Session::Session(const SessionConfig& cfg)
     : identity_(cfg.identity), info_(cfg.info), stateDir_(cfg.stateDir),
       services_(cfg.services), video_(cfg.video), audio_(cfg.audio), makeInput_(cfg.makeInput),
       width_(cfg.width), height_(cfg.height), locationFix_(cfg.locationFix), vehicleStatus_(cfg.vehicleStatus),
-      projectionServices_(cfg.projectionServices), park_(cfg.parkVideo)
+      projectionServices_(cfg.projectionServices)
 {
     // Identity sources: external injection (HarmonyOS HAP rawfile) > mfiDir (identity/ directory) > none.
     if (cfg.mfiIdentity != nullptr) {
@@ -104,7 +104,6 @@ Session::Session(const SessionConfig& cfg)
 
 Session::~Session()
 {
-    park_.close();
     closeLocation();
     for (auto& a : audioStreams_) a.receiver->stopInput();
     stopNtp_.store(true);
@@ -122,7 +121,6 @@ Session::~Session()
 RtspResponse Session::handle(const RtspRequest& req)
 {
     const std::string path = req.uri;
-    park_.logRequest(req, false);
     // A keepalive can still arrive after session TEARDOWN.
     if (req.method == "TEARDOWN") return handleTeardown(req);
     if (req.method == "POST" && pathIs(path, "/feedback")) return handleFeedback(req);
@@ -154,9 +152,6 @@ RtspResponse Session::handle(const RtspRequest& req)
     }
     if (req.method == "POST" && pathIs(path, "/command")) return handleCommand(req);
 
-    RtspResponse media;
-    if (park_.classic(req, sessionActive_ && recording_, media)) return media;
-    park_.logRequest(req, true);
     return RtspResponse::ok();   // unrecognized routes such as ANNOUNCE
 }
 
@@ -164,15 +159,12 @@ RtspResponse Session::handleInfo()
 {
     RtspResponse r = RtspResponse::ok();
     r.setHeader("Content-Type", "application/x-apple-binary-plist");
-    // Some phones end projection at RECORD if /info adds unnegotiated video capabilities.
-    const auto offer = advertiseParkVideo_ ? park_.info(*info_) : VideoPlaybackOffer{};
     const bool hevc = screenHevc_.value_or(video_ &&
         video_->hevcStatus() == core::IVideoOutput::HevcStatus::Available);
-    r.body = buildInfoPlist(*info_, offer, hevc);
-    park_.logProfile(r.body);
+    r.body = buildInfoPlist(*info_, hevc);
     const std::string s(r.body.begin(), r.body.end());
     LOG_INFO("/info %zu bytes features=0x%llx audioFormats=%s audioLatencies=%s bluetoothIDs=%s",
-             r.body.size(), (unsigned long long)(info_->features | offer.additionalFeatures),
+             r.body.size(), (unsigned long long)(info_->features),
              s.find("audioFormats") != std::string::npos ? "yes" : "no",
              s.find("audioLatencies") != std::string::npos ? "yes" : "no",
              s.find("bluetoothIDs") != std::string::npos ? "yes" : "no");
@@ -396,12 +388,8 @@ RtspResponse Session::handleSetup(const RtspRequest& req)
             auto s = bplist::arrGet(streams, i);
             const uint64_t type = bplist::uintOf(bplist::dictGet(s, "type"));
             const uint64_t scid = bplist::uintOf(bplist::dictGet(s, "streamConnectionID"));
-            park_.logSetup(s);
             if (type == 130) {
-                if (park_.handles(s)) {
-                    if (auto reply = park_.setup(s, services_, shared_, req.verifiedPeer))
-                        outStreams.push_back(std::move(reply));
-                } else if (locationLink_) {
+                if (locationLink_) {
                     if (auto reply = locationLink_->setup(s, services_, shared_, req.verifiedPeer))
                         outStreams.push_back(std::move(reply));
                 } else {
@@ -469,12 +457,6 @@ RtspResponse Session::handleSetup(const RtspRequest& req)
     }
 
     // Batch 1: parameter negotiation. eventPort/timingPort/keepAlivePort must be real ports
-    park_.close();
-    {
-        std::lock_guard<std::mutex> guard(peerMutex_);
-        pairedPhone_ = req.encrypted && req.verifiedPeer.valid && !shared_.empty()
-            ? req.verifiedPeer : core::UdpPeer{};
-    }
     closeLocation();
     openEventChannel();   // if the channel exists, only swap in this session's keys (see the comment in the function)
     const auto features = bplist::dictGet(root, "features");
@@ -489,8 +471,6 @@ RtspResponse Session::handleSetup(const RtspRequest& req)
                   video_->hevcStatus() == core::IVideoOutput::HevcStatus::Available;
     if (*screenHevc_) enabled.push_back(bplist::str("hevc"));
     LOG_INFO("Screen HEVC offered=%d enabled=%d", int(phoneHevc), int(*screenHevc_));
-    advertiseParkVideo_ = !shared_.empty() && park_.begin(features, eventChannel_.get(), req.verifiedPeer);
-    if (advertiseParkVideo_) enabled.push_back(bplist::str("videoPlayback"));
     phoneSupportsViewAreas_ = offered("viewAreas");
     if ((locationFix_ || vehicleStatus_) && req.verifiedPeer.valid && mfi_ && eventChannel_) {
         // Older phones can initiate iAP over /command without a features
@@ -559,7 +539,7 @@ RtspResponse Session::handleTeardown(const RtspRequest& req)
         const auto type = uintOf(dictGet(s, "type"));
         const auto id = dictGet(s, "streamConnectionID");
         if (type == 130) {
-            if (!park_.teardown(s) && locationLink_) locationLink_->teardown(s);
+            if (locationLink_) locationLink_->teardown(s);
             continue;
         }
         const auto matches = [&](const auto& stream) {
@@ -583,7 +563,6 @@ RtspResponse Session::handleTeardown(const RtspRequest& req)
 RtspResponse Session::handleCommand(const RtspRequest& req)
 {
     auto root = bplist::parse(req.body.data(), req.body.size());
-    if (park_.command(req.header("X-Apple-StreamID"), root)) return RtspResponse::ok();
     if (bplist::strOf(bplist::dictGet(root, "type")) == "iAPSendMessage") {
         if (locationLink_) {
             const auto params = bplist::dictGet(root, "params");
@@ -765,13 +744,7 @@ void Session::markDisconnected()
 {
     sessionActive_ = false;
     screenHevc_.reset();
-    advertiseParkVideo_ = true;
-    {
-        std::lock_guard<std::mutex> guard(peerMutex_);
-        pairedPhone_ = {};
-    }
     phoneSupportsViewAreas_ = false;
-    park_.close();
     closeLocation();
     connecting_ = false;
     recording_ = false;

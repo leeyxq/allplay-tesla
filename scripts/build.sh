@@ -10,8 +10,6 @@ Usage: scripts/build.sh [--docker|--native] [--no-plugin] [--test]
 
 Set QT4_INCLUDE to the directory containing QtCore/QObject. The headers must
 match the Qt in the vehicle firmware: 4.8.7, or -DALLPLAY_QT_VERSION=4.x.y.
-Run scripts/build-ffmpeg.sh once before a target build.
-Use -DALLPLAY_USE_SYSTEM_MEDIA=ON only for a host test build.
 Linux x86_64 uses the native toolchain by default. Other hosts use Docker.
 --no-plugin builds the five executables only, without Qt.
 --test also builds test helpers and runs CTest.
@@ -112,7 +110,7 @@ fi
 if [[ $plugin == ON && -n $headers ]]; then options+=("-DQT4_INCLUDE=$headers"); fi
 cmake -S "$root" -B "$out" -DCMAKE_BUILD_TYPE=Release \
     -DALLPLAY_BUILD_PLUGIN="$plugin" -DBUILD_TESTING="$testing" \
-    -U'ALLPLAY_*_OFFSET' -UALLPLAY_VIEW_SIZE -UALLPLAY_USE_SYSTEM_MEDIA -UALLPLAY_QT_VERSION -UALLPLAY_QTCAR_PROFILE \
+    -U'ALLPLAY_*_OFFSET' -UALLPLAY_VIEW_SIZE -UALLPLAY_QT_VERSION -UALLPLAY_QTCAR_PROFILE \
     -U'ALLPLAY_QTCAR_*_BUILD_ID' "${options[@]}"
 cmake --build "$out" --parallel "$jobs"
 if [[ $testing == ON ]]; then

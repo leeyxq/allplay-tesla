@@ -1,5 +1,4 @@
 #include "audio_output.h"
-#include "park_audio.h"
 #include "media_route.h"
 
 #include <alsa/asoundlib.h>
@@ -386,109 +385,6 @@ public:
     }
 };
 } // namespace
-
-// A separate writer uses the normal cabin PCM. Its deadline is independent
-// of network I/O, demuxing and presentation. Only this worker touches ALSA.
-struct allplay::ParkAudio::State {
-    std::mutex mutex;
-    std::condition_variable ready;
-    std::deque<Block> queue;
-    size_t queued = 0;
-    std::atomic<uint64_t> until{0};
-    bool quit = false, flush = false, failed = false;
-    std::atomic<bool> interrupt{false};
-    std::thread worker;
-
-    static uint64_t now() {
-        return std::chrono::duration_cast<std::chrono::milliseconds>(
-            Clock::now().time_since_epoch()).count();
-    }
-    void cancel() {
-        interrupt = true;
-        flush = true;
-        queue.clear();
-        queued = 0;
-        failed = false;
-        ready.notify_one();
-    }
-    void run() {
-        const Sink media{"mediaserver", 2, &cabinRoute};
-        Pcm pcm;
-        std::unique_lock<std::mutex> guard(mutex);
-        bool open = false;
-        while (!quit) {
-            if (flush || until <= now()) {
-                if (until <= now()) {
-                    queue.clear();
-                    queued = 0;
-                }
-                flush = false;
-                if (open) {
-                    guard.unlock();
-                    pcm.close();
-                    guard.lock();
-                    open = false;
-                    continue;
-                }
-            }
-            if (queue.empty()) {
-                if (open) ready.wait_for(guard, 20ms);
-                else ready.wait(guard);
-                continue;
-            }
-            Block block = std::move(queue.front());
-            queue.pop_front();
-            queued -= block.size();
-            interrupt = false;
-            guard.unlock();
-            open = pcm.open(media);
-            guard.lock();
-            if (quit || flush || until <= now()) continue;
-            guard.unlock();
-            const int n = open ? pcm.write(block, interrupt, &until) : -ENODEV;
-            guard.lock();
-            if (n < 0 && !flush) {
-                cancel();
-                failed = true;
-                std::fprintf(stderr, "[ParkVideo] audio=failed rc=%d\n", n);
-            }
-        }
-    }
-};
-
-allplay::ParkAudio::ParkAudio() : state(new State) {}
-allplay::ParkAudio::~ParkAudio() {
-    {
-        std::lock_guard<std::mutex> guard(state->mutex);
-        state->quit = true;
-        state->cancel();
-    }
-    if (state->worker.joinable()) state->worker.join();
-}
-void allplay::ParkAudio::permitUntil(uint64_t stamp) {
-    std::lock_guard<std::mutex> guard(state->mutex);
-    if (state->until && (!stamp || state->until <= State::now())) state->cancel();
-    state->until = stamp;
-}
-void allplay::ParkAudio::clear() {
-    std::lock_guard<std::mutex> guard(state->mutex);
-    state->cancel();
-}
-bool allplay::ParkAudio::write(const int16_t* data, size_t frames) {
-    if (!data || !frames || frames > 24000) return false;
-    std::lock_guard<std::mutex> guard(state->mutex);
-    if (state->failed || state->until <= State::now()) return false;
-    if (!state->worker.joinable()) state->worker = std::thread(&State::run, state.get());
-    // The movie runs on its own clock, so discard old samples after a stall.
-    while (!state->queue.empty() && state->queued + frames * 2 > 24000) {
-        state->queued -= state->queue.front().size();
-        state->queue.pop_front();
-    }
-    state->queue.emplace_back(data, data + frames * 2);
-    state->queued += frames * 2;
-    state->ready.notify_one();
-    return true;
-}
 
 std::unique_ptr<core::IAudioOutput> makeAudioOutput(const char* media, const char* prompt,
                                                    bool cabin, PromptActivity* activity) {

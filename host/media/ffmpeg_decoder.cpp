@@ -127,7 +127,6 @@ void FfmpegVideoDecoder::setHardwareDevice(AVBufferRef* device, bool hevcMain)
 
 void FfmpegVideoDecoder::disableHardware(core::VideoCodec failedCodec)
 {
-    // Drop only this decoder's reference. The parked player owns its own.
     close();
     av_buffer_unref(&device_);
     hevc_ = failedCodec == core::VideoCodec::HEVC ? HevcStatus::RetryH264 : HevcStatus::Unavailable;

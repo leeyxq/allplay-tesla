@@ -27,6 +27,8 @@ static pthread_mutex_t device_lock = PTHREAD_MUTEX_INITIALIZER;
 static DeviceCommand device;
 static PairCommand pairing;
 static time_t device_expires, pair_expires, va_expires, share_expires;
+static int usb_diagnostics = -1;
+static time_t usb_expires;
 static int va_block = -1, sim_share = -1;
 enum { COMMAND_SECONDS = 6 };
 static pid_t current;
@@ -241,11 +243,15 @@ static void receive_one(bool *confirmed) {
         return;
     }
     bool share = !strcmp(cmd, "sim-share on") || !strcmp(cmd, "sim-share off");
-    if (share || !strcmp(cmd, "va-block on") || !strcmp(cmd, "va-block off")) {
+    bool usb = !strcmp(cmd, "usb-diagnostics on") || !strcmp(cmd, "usb-diagnostics off");
+    if (usb || share || !strcmp(cmd, "va-block on") || !strcmp(cmd, "va-block off")) {
         if (cred.uid != 0 && !is_program(cred.pid, view_path)) return;
         // Do not apply a stale tap after a slow ConnMan operation.
         pthread_mutex_lock(&device_lock);
-        if (share) {
+        if (usb) {
+            usb_diagnostics = !strcmp(cmd, "usb-diagnostics on");
+            usb_expires = seconds_now() + 3;
+        } else if (share) {
             sim_share = !strcmp(cmd, "sim-share on");
             share_expires = seconds_now() + 3;
         } else {
@@ -325,6 +331,16 @@ int rootd_control_take(bool bt) {
     return atomic_exchange(bt ? &bluetooth : &hotspot, -1);
 }
 
+int rootd_control_take_usb(void) {
+    pthread_mutex_lock(&device_lock);
+    // Never lose a stop request while the main thread is busy with radios.
+    int value = usb_diagnostics;
+    if (value == 1 && seconds_now() >= usb_expires) value = -1;
+    usb_diagnostics = -1;
+    pthread_mutex_unlock(&device_lock);
+    return value;
+}
+
 int rootd_control_take_va_block(void) {
     pthread_mutex_lock(&device_lock);
     int value = seconds_now() < va_expires ? va_block : -1;
@@ -371,6 +387,7 @@ void rootd_control_stop(void) {
     pairing = (PairCommand){0};
     atomic_store(&bluetooth, -1);
     atomic_store(&hotspot, -1);
+    usb_diagnostics = -1;
     va_block = -1;
     sim_share = -1;
 }

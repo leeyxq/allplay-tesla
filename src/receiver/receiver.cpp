@@ -10,12 +10,6 @@
 #include "mfi_channel.h"
 #include "../rootd/rootd_iap2.h"
 #include "vehicle_inputs.h"
-#ifdef ALLPLAY_PARK_VIDEO
-#include "dlna_service.h"
-#include "park_display.h"
-#include "park_proxy.h"
-#include "park_routes.h"
-#endif
 #include "audio_output.h"
 #include "microphone.h"
 #include "native_video.h"
@@ -405,9 +399,6 @@ struct Pump {
     Video& video;
     NativeVideo& output;
     allplay::VehicleInputs &inputs;
-#ifdef ALLPLAY_PARK_VIDEO
-    allplay::ParkDisplay &park;
-#endif
     allplay::TouchInput touch{};
     const bool pacing = pacingEnabled();
     allplay::VideoPacing pacer{};
@@ -480,9 +471,6 @@ struct Pump {
         int a, b;
         if (std::sscanf(line.c_str(), "%15s %d %d %c", command, &a, &b, &tail) != 3) return;
         const std::string_view action(command);
-#ifdef ALLPLAY_PARK_VIDEO
-        if (park.action(action, a, b)) return;
-#endif
 #ifdef ALLPLAY_RECEIVER_TOUCH_TEST
         // Simulate the same failed frame as a VA readback error on loopback.
         if (action == "test-fallback") { video.requestSoftware(video.snapshot().source); return; }
@@ -526,9 +514,6 @@ struct Pump {
         uint64_t source = 0;
         while (!stopping) {
             inputs.poll(rx);
-#ifdef ALLPLAY_PARK_VIDEO
-            const bool parkedVideo = park.update();
-#endif
             const bool connected = rx.sessionActive();
             const bool connecting = !connected && rx.connecting();
             status.update(connected, connecting);
@@ -575,11 +560,6 @@ struct Pump {
                                      pic.frame->width, pic.frame->height,
                                      areas.lastRequest != Clock::time_point{} && areas.sent == split
                                          ? (long long)elapsed : -1LL);
-#ifdef ALLPLAY_PARK_VIDEO
-                        std::fprintf(stderr, "[ParkVideo] view_area=%s active=%dx%d projection=%dx%d\n",
-                                     split ? "split" : "full", split ? splitContent.w : nativeContent.w,
-                                     split ? splitContent.h : nativeContent.h, pic.frame->width, pic.frame->height);
-#endif
                     }
                     renderedSplit = split;
                     if (fresh) {
@@ -633,9 +613,6 @@ struct Pump {
             // A frame deadline only shortens the existing poll. HID always
             // wakes it, and a new decode replaces the pending picture.
             int64_t wait = wake ? std::max<int64_t>(0, wake - micros(Clock::now())) : 50000;
-#ifdef ALLPLAY_PARK_VIDEO
-            if (parkedVideo) wait = std::min<int64_t>(wait, 8000);
-#endif
             const timespec timeout{0, long(wait * 1000)};
             if (ppoll(fds, 3, &timeout, nullptr) < 0) {
                 if (errno == EINTR) continue;
@@ -720,19 +697,7 @@ int receive([[maybe_unused]] const char* state) {
     cfg.widthMm = millimetres(cfg.width, dpi);
     cfg.heightMm = millimetres(cfg.height, dpi);
     cfg.fps = nativeMaxFps;
-#ifdef ALLPLAY_PARK_VIDEO
-    auto player = std::make_shared<allplay::ParkPlayer>(output.device(), video.ready);
-    player->createProxy = allplay::ParkProxy::create;
-    std::fprintf(stderr, "[ParkVideo] v28.2 enabled=1 park_required=1 dlna=1 vaapi_device=%d diagnostics=1 params_diag=1 caps_diag=1 status_diag=1\n",
-                 int(output.device() != nullptr));
-    cfg.parkVideo = player;
-#endif
     inputs.configure(cfg);
-#ifdef ALLPLAY_PARK_VIDEO
-    // Vehicle and display controls operate on the active item of either source.
-    allplay::ParkRoutes routes(player);
-    cfg.parkVideo = routes.airplay;
-#endif
     Receiver rx;
     std::string err;
     if (!rx.start(cfg, allplay::posix::makePlatformServices(), &err)) {
@@ -750,16 +715,7 @@ int receive([[maybe_unused]] const char* state) {
 #ifndef ALLPLAY_RECEIVER_TOUCH_TEST
     recoverMediaRoute();
 #endif
-#ifdef ALLPLAY_PARK_VIDEO
-    std::fprintf(stderr, "[ParkVideo] discovery=iap2 bonjour=%d port=%u screen=%dx%d maxFPS=%d "
-                 "physical_mm=%ux%u split=%dx%d\n", int(cfg.enableAvahi), unsigned(rx.port()),
-                 cfg.width, cfg.height, cfg.fps, cfg.widthMm, cfg.heightMm, cfg.splitWidth, cfg.splitHeight);
-    allplay::ParkDisplay park(player, inputs, output);
-    allplay::DlnaService dlna(rx, *player, *routes.dlna);
-    Pump pump{rx, video, output, inputs, park};
-#else
     Pump pump{rx, video, output, inputs};
-#endif
     return pump.run();
 }
 } // namespace

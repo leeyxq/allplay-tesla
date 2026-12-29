@@ -19,7 +19,6 @@
 #include "airplay/rtsp.h"
 #include "port/tcp.h"
 #include "port/control.h"
-#include "park_reply_status.h"
 
 #include <atomic>
 #include <condition_variable>
@@ -70,13 +69,6 @@ public:
     /// Send an arbitrary command (bplist dict).
     bool sendCommand(const std::shared_ptr<core::bplist::Value>& cmd, uint64_t generation = 0,
                      bool trackViewArea = false);
-    bool sendVideoAllowed(bool allowed, uint64_t generation, bool videoActive = false);
-    // Delivery status only: 1 confirmed, -1 failed, 0 pending or not current.
-    int videoAllowedReply(uint64_t generation, bool allowed) const;
-    bool sendVideoReply(const std::shared_ptr<core::bplist::Value>& envelope,
-                        uint64_t generation, uint64_t streamId) {
-        return generation && streamId > 2 && sendCommandImpl(envelope, false, generation, false, nullptr, streamId);
-    }
     bool sendIapMessage(const std::vector<uint8_t>& data, uint64_t generation);
     int viewAreaReply(uint64_t generation) const;
     uint64_t controlsGeneration() const;
@@ -89,17 +81,15 @@ private:
     /// Separate write thread: encrypt + send. See the .cpp for "why callers must not write directly".
     void writeLoop();
     /// Enqueue plaintext to send. Non-blocking — touch is called from the UI thread and must never wait on a socket here.
-    bool submit(std::vector<uint8_t> plain, bool droppable, uint64_t iapCseq = 0, int videoAllowed = -1); // caller holds mu_
+    bool submit(std::vector<uint8_t> plain, bool droppable, uint64_t iapCseq = 0); // caller holds mu_
     bool sendCommandImpl(const std::shared_ptr<core::bplist::Value>& cmd, bool droppable,
                          uint64_t generation = 0, bool trackViewArea = false,
-                         const std::vector<uint8_t>* iap = nullptr, uint64_t streamId = 0, int videoAllowed = -1);
+                         const std::vector<uint8_t>* iap = nullptr);
 
     struct OutMsg {
         uint64_t generation;
         std::vector<uint8_t> plain;
         uint64_t iapCseq = 0;
-        uint64_t videoCseq = 0;
-        int videoAllowed = -1;
         bool droppable = false;   ///< true = a "newer supersedes older" packet like touch, may be dropped when the queue is full
     };
 
@@ -113,27 +103,8 @@ private:
     mutable std::mutex mu_; // protects the active event connection and generation
     uint64_t generation_ = 0;
     IapReceiver iapReceiver_;
-    // Only the latest permission notice is eligible for resynchronization.
-    struct { uint64_t seq = 0; int allowed = -1, reply = 0; } videoNotice_;
-    struct EventCounts {
-        uint64_t bytes = 0, requests = 0, replies = 0;
-        uint64_t missing = 0, invalid = 0, unrelated = 0;
-    } received_;
-    std::string receiveDelta(const EventCounts& before) const;
     struct PendingIap { uint64_t seq, started; };
     std::deque<PendingIap> pendingIap_;
-    struct PendingVideo {
-        uint64_t seq, started;
-        int allowed;
-        EventCounts before;
-        ::allplay::UnsequencedReplies unsequenced;
-    };
-    ::allplay::UnsequencedReplies unsequenced_;
-    uint64_t intervalStarted_ = 0;
-    void logUnsequenced(const RtspRequest& response);
-    void flushUnsequenced(const char* reset);
-    std::deque<PendingVideo> pendingVideo_;
-    void expireVideo(const char* reset = nullptr);
     void handleReply(const RtspRequest& response);
     void expireIap(const char* reset = nullptr);
     std::shared_ptr<core::ITcpStream> stream_;

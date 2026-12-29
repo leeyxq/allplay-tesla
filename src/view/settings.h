@@ -20,6 +20,7 @@ typedef enum {
     SETTINGS_EXPAND, SETTINGS_SHRINK, SETTINGS_DISABLED,
     SETTINGS_KEEP, SETTINGS_CONFIRM, SETTINGS_VA_BLOCK_ON, SETTINGS_VA_BLOCK_OFF,
     SETTINGS_SIM_SHARE_ON, SETTINGS_SIM_SHARE_OFF,
+    SETTINGS_USB_ON, SETTINGS_USB_OFF,
     SETTINGS_FIXED_SIZE,
     SETTINGS_AUTO_RESTORE, SETTINGS_GEOFENCE, SETTINGS_DELAY_DECREASE, SETTINGS_DELAY_INCREASE,
     SETTINGS_SCROLL,
@@ -45,7 +46,7 @@ typedef struct {
     unsigned restore_seconds;
     int scroll_y;
     SettingsSwitch bluetooth, hotspot;
-    ConfirmedSwitch va_block, sim_share;
+    ConfirmedSwitch va_block, sim_share, usb;
     bool mfi_missing;
     RootdRadios radios;
     Hotspot network;

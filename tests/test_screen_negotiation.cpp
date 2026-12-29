@@ -34,18 +34,20 @@ RtspResponse request(Session& s, const char* method, const char* uri, const Ptr&
 bool offersHevc(Session& s) {
     const auto bytes = request(s, "GET", "/info").body;
     const auto info = parse(bytes.data(), bytes.size());
-    assert(info && !dictGet(info, "videoPlaybackInfo"));
+    assert(info && !dictGet(info, "videoPlaybackInfo") && !dictGet(info, "playbackCapabilities"));
     const auto hevc = dictGet(info, "hevcInfo");
     assert(!hevc || hevc->type == NodeType::Dict);
     return bool(hevc);
 }
 
 bool setup(Session& s, bool phoneHevc) {
-    std::vector<Ptr> features{str("viewAreas")};
+    std::vector<Ptr> features{str("viewAreas"), str("videoPlayback")};
     if (phoneHevc) features.push_back(str("hevc"));
     const auto bytes = request(s, "SETUP", "/", dict({{"features", array(features)}})).body;
     const auto enabled = dictGet(parse(bytes.data(), bytes.size()), "enabledFeatures");
     assert(enabled && enabled->type == NodeType::Array && s.phoneSupportsViewAreas());
+    assert(std::none_of(enabled->array.begin(), enabled->array.end(),
+                        [](const auto& entry) { return strOf(entry) == "videoPlayback"; }));
     return std::any_of(enabled->array.begin(), enabled->array.end(),
                        [](const auto& entry) { return strOf(entry) == "hevc"; });
 }

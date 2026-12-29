@@ -42,14 +42,8 @@ struct DeviceInfo {
     }
 };
 
-struct VideoPlaybackOffer {
-    bplist::Ptr videoPlaybackInfo;
-    bplist::Ptr playbackCapabilities;
-    uint64_t additionalFeatures = 0;
-};
-
 /// Build the /info binary plist
-std::vector<uint8_t> buildInfoPlist(const DeviceInfo& info, const VideoPlaybackOffer& offer = {},
+std::vector<uint8_t> buildInfoPlist(const DeviceInfo& info,
                                     bool screenHevc = false);
 
 /// Main screen UUID (fixed protocol value; secondary screen ...0002 not implemented yet)

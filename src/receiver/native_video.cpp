@@ -121,7 +121,6 @@ NativeVideo::NativeVideo(int width, int height) : state(new State(width, height)
 
 NativeVideo::~NativeVideo() = default;
 AVBufferRef* NativeVideo::device() const { return state->ref; }
-unsigned NativeVideo::xErrorCount() { return xErrors.load(); }
 
 bool NativeVideo::supportsHevc() const {
     if (!state->va) return false;
@@ -134,16 +133,6 @@ bool NativeVideo::supportsHevc() const {
     for (int i = 0; i < count; ++i)
         if (entries[i] == VAEntrypointVLD) return true;
     return false;
-}
-
-Display* NativeVideo::parkConnection() {
-    // Both presenters are driven on the same thread. Keep the independent
-    // parked-video pixmap out of the normal VA surface and raw frame pipe.
-    if (!state->x) {
-        state->x = XOpenDisplay(nullptr);
-        if (state->x) state->previous = XSetErrorHandler(onXError);
-    }
-    return state->x;
 }
 
 void NativeVideo::detach() {

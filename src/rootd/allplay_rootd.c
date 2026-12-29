@@ -18,6 +18,7 @@
 #define _GNU_SOURCE
 #include "carplay_log.h"
 #include "radio_snapshot.h"
+#include "optional_services.h"
 #include "rootd_adapter.h"
 #include "rootd_bluetooth_log.h"
 #include "rootd_front_guard.h"
@@ -2576,9 +2577,49 @@ static void set_va_block(bool enabled) {
     publish_switches(actual_bt, pending_switches());
 }
 
+static pid_t usb_pid;
+
+static void start_usb_diagnostics(void) {
+    if (usb_pid > 0) return;
+    char path[PATH_MAX];
+    ssize_t n = readlink("/proc/self/exe", path, sizeof path);
+    if (n <= 0 || (size_t)n >= sizeof path) {
+        logmsg("cannot resolve USB helper directory");
+        return;
+    }
+    path[n] = 0;
+    char *last = strrchr(path, '/');
+    if (!last || (size_t)(last - path) + sizeof "/allplay-usb" > sizeof path) return;
+    strcpy(last, "/allplay-usb");
+    char *args[] = {path, "--managed", NULL};
+    pid_t pid;
+    int err = posix_spawn(&pid, path, NULL, NULL, args, environ);
+    if (err) {
+        logmsg("cannot start USB diagnostics: %s", strerror(err));
+        return;
+    }
+    usb_pid = pid;
+}
+
+static void reap_usb(void) {
+    if (usb_pid > 0 && waitpid(usb_pid, NULL, WNOHANG) == usb_pid) {
+        usb_pid = 0;
+        unlink(ALLPLAY_USB_FLAG);
+    }
+}
+
+static void reset_optional(void) {
+    if (usb_pid > 0) kill(usb_pid, SIGTERM);
+    unlink(ALLPLAY_USB_FLAG);
+    if (!rootd_rebootguard_set(false)) logmsg("cannot restore original reboot task");
+}
+
 // The reader keeps consuming receiver heartbeats while ConnMan is busy.
 // Only this thread changes radio state or publishes a confirmed switch value.
 static void apply_switches(void) {
+    int usb = rootd_control_take_usb();
+    if (usb == 1) start_usb_diagnostics();
+    if (usb == 0 && usb_pid > 0) kill(usb_pid, SIGTERM);
     int share = rootd_control_take_sim_share();
     if (share >= 0) {
         share_requested = share != 0;
@@ -2676,6 +2717,7 @@ static int serve(void) {
     carplay_limit_log(CARPLAY_LOG_LIMIT);
     sync_sharing(NULL); // Recover only our rules after an unclean exit.
 
+    reset_optional();
     // Clean up a mount left by a crash even if startup later fails.
     if (!rootd_domain_set(false))
         logmsg("va-block startup cleanup: %s", strerror(errno));
@@ -2750,9 +2792,7 @@ static int serve(void) {
     withdraw_hotspot();
     forget_adapter();
     rootd_state_previous(&actual_bt, &actual_hotspot);
-    // Apply the default once, after startup can no longer fail early.
-    // An explicit off request lasts for the rest of this session.
-    set_va_block(true);
+    publish_switches(actual_bt, pending_switches());
     if (rootd_wifi_tcu() == 0 && !rootd_ap_recover())
         logmsg("onboard AP ownership or cleanup uncertain, deferring setup");
     observe_suspend();
@@ -2771,6 +2811,7 @@ static int serve(void) {
         struct pollfd p[] = {{wake, POLLIN, 0}, {info_listener, POLLIN, 0}};
         int pr = poll(p, 2, rootd_discovery_active() ? 500 : 1000);
         carplay_limit_log(CARPLAY_LOG_LIMIT);
+        reap_usb();
         observe_suspend();
         if (pr > 0 && (p[0].revents & POLLIN)) {
             eventfd_t events;
@@ -2850,6 +2891,7 @@ static int serve(void) {
     sync_sharing(NULL);
     rootd_mfi_stop();
     rootd_control_stop();
+    reset_optional();
 #ifndef ALLPLAY_HOSTED
     bool restored = rootd_restore_close();
 #else
@@ -2885,31 +2927,6 @@ static int serve(void) {
 // Direct daemon invocations must provide the same diagnostics as the launcher.
 // The helper's lock covers both entry points. Only wait for its short-lived
 // launcher, never for a mount, file copy or checksum.
-static void start_usb_diagnostics(void) {
-    char path[PATH_MAX];
-    ssize_t n = readlink("/proc/self/exe", path, sizeof path);
-    if (n <= 0 || (size_t)n >= sizeof path) {
-        logmsg("cannot resolve USB helper directory");
-        return;
-    }
-    path[n] = 0;
-    char *last = strrchr(path, '/');
-    if (!last || (size_t)(last - path) + sizeof "/allplay-usb" > sizeof path) return;
-    strcpy(last, "/allplay-usb");
-    char *args[] = {path, "--background", NULL};
-    pid_t pid;
-    int err = posix_spawn(&pid, path, NULL, NULL, args, environ);
-    if (err) {
-        logmsg("cannot start USB diagnostics: %s", strerror(err));
-        return;
-    }
-    int status;
-    pid_t result;
-    do result = waitpid(pid, &status, 0); while (result < 0 && errno == EINTR);
-    if (result < 0 || !WIFEXITED(status) || WEXITSTATUS(status))
-        logmsg("USB diagnostics launcher failed");
-}
-
 int main(int argc, char **argv) {
     setvbuf(stderr, NULL, _IOLBF, 0);
     if (argc > 1 && !strcmp(argv[1], "--request"))
@@ -2942,7 +2959,6 @@ int main(int argc, char **argv) {
         logmsg("requiring %s BlueZ adapter matching the native stack", seat);
     }
     if (check) return check_bluetooth(false);
-    start_usb_diagnostics();
     if (!dbus_threads_init_default()) return 1;
     signal(SIGPIPE, SIG_IGN);
     signal(SIGHUP, SIG_IGN);

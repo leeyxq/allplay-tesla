@@ -8,7 +8,6 @@ using namespace std::chrono_literals;
 using core::MediaKey;
 
 void VehicleInputs::configure(core::airplay::ReceiverConfig &config) {
-    player = config.parkVideo;
     config.readRightHandDrive = [this] { return rhd.load(); };
     // This package targets the CN Model 3 with the GB/T charge port.
     config.projectionServices.gbConnectors = true;
@@ -65,46 +64,7 @@ void VehicleInputs::configure(core::airplay::ReceiverConfig &config) {
     link.request(0, false);
 }
 
-namespace {
-uint64_t clockMs() {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::steady_clock::now().time_since_epoch()).count();
-}
-}
-
-void VehicleInputs::parkView(bool visible) {
-    viewVisible = visible;
-    if (!visible) revokePark();
-}
-
-void VehicleInputs::revokePark() {
-    if (permit) {
-        player->permitUntil(0);
-        std::fputs("[ParkVideo] vehicle_allowed=0\n", stderr);
-    }
-    parkedSince = permit = 0;
-}
-
-void VehicleInputs::observePark(const VehicleMotion& m) {
-    const auto now = clockMs();
-    if (!m.sampleMs || m.gear != 'P' || m.speedMps != 0 ||
-        m.sampleMs > now || now - m.sampleMs > 250) {
-        revokePark();
-        return;
-    }
-    // Require distinct fresh samples to enter. One bad reading revokes
-    // immediately. Deadlines use the sender's timestamp, never dequeue time.
-    if ((permit && now >= permit) || m.sampleMs < parkedSince) revokePark();
-    if (!parkedSince || (!permit && m.sampleMs - parkedSince > 425)) parkedSince = m.sampleMs;
-    if (m.sampleMs - parkedSince < 75) return;
-    if (!permit) std::fputs("[ParkVideo] vehicle_allowed=1 park=1 speed_zero=1\n", stderr);
-    permit = m.sampleMs + 425;
-    player->permitUntil(permit);
-}
-
 void VehicleInputs::clear() {
-    revokePark();
-    parkKeyDown = false;
     prompt.clear();
     std::lock_guard<std::mutex> lock(mutex);
     latest = {};
@@ -145,16 +105,12 @@ void VehicleInputs::poll(core::airplay::Receiver &rx) {
                      Clock::now() - motionRequested < 1200ms;
         if (!wantMotion) samples.clear();
     }
-    const bool parkRequested = player && viewVisible && current &&
-                               rx.sessionActive() && phone.load() == PhoneState::None;
-    if (!parkRequested || (permit && clockMs() >= permit)) revokePark();
     link.request(current, wantFix, rx.sessionActive(), requestedFields, prompt.active(),
-                 wantMotion || parkRequested, phone.load());
+                 wantMotion, phone.load());
     VehicleMessage message;
     for (int i = 0; i < 32 && link.receive(message); ++i) {
         if (message.kind == VehicleMessage::State) {
             const auto &state = message.state;
-            if (parkRequested && link.ready()) observePark(state.motion);
             if (state.rightHandDrive == 0 || state.rightHandDrive == 1)
                 rhd = state.rightHandDrive != 0;
             if (current && state.night >= 0 && state.night <= 1 && night != state.night &&
@@ -182,23 +138,6 @@ void VehicleInputs::poll(core::airplay::Receiver &rx) {
             continue;
         }
         if (!current) continue;
-        if (message.action == WheelAction::PlayPause || message.action == WheelAction::Previous ||
-            message.action == WheelAction::Next) {
-            if (parkKeyDown) {
-                if (!message.down) parkKeyDown = false;
-                continue;
-            }
-            if (message.down && !mediaDown && permit && player->allowed()) {
-                const auto p = player->state();
-                if (p.active) {
-                    parkKeyDown = true;
-                    if (message.action == WheelAction::PlayPause) player->play(!p.playWhenReady);
-                    else player->seek(std::max(0.0, p.position +
-                                      (message.action == WheelAction::Previous ? -15 : 15)));
-                    continue;
-                }
-            }
-        }
         MediaKey key;
         switch (message.action) {
         case WheelAction::Previous: key = MediaKey::PreviousTrack; break;
@@ -226,7 +165,6 @@ void VehicleInputs::poll(core::airplay::Receiver &rx) {
         bool &down = key == MediaKey::Siri ? voiceDown : mediaDown;
         if (message.down != down && rx.sendMediaKey(key, message.down, current)) down = message.down;
     }
-    if (!link.ready()) revokePark();
     if (!link.linked()) {
         // If the GUI disappears mid-gesture, release without replaying a press.
         if (current && mediaDown) rx.sendMediaKey(MediaKey::PlayPause, false, current);

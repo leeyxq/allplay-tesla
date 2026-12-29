@@ -152,61 +152,6 @@ EventChannel::EventChannel(std::unique_ptr<core::ITcpListener> listener,
 
 EventChannel::~EventChannel() { stop(); }
 
-std::string EventChannel::receiveDelta(const EventCounts& before) const
-{
-    // Aggregate per outstanding command. No raw headers, payloads or per-touch logs.
-    std::ostringstream out;
-    out << " generation=" << generation_ << " rx_bytes=" << received_.bytes - before.bytes
-        << " requests=" << received_.requests - before.requests
-        << " responses=" << received_.replies - before.replies
-        << " missing_cseq=" << received_.missing - before.missing
-        << " invalid_cseq=" << received_.invalid - before.invalid
-        << " unrelated=" << received_.unrelated - before.unrelated
-        << " buffered=" << plain_.size();
-    return out.str();
-}
-
-void EventChannel::logUnsequenced(const RtspRequest& response)
-{
-    const bool http = response.method.rfind("HTTP/", 0) == 0;
-    const auto code = ::allplay::UnsequencedReplies::parseStatus(response.uri);
-    if (!unsequenced_.used) intervalStarted_ = eventMs();
-    // Count each response once for the channel. Permission windows can overlap.
-    for (auto& notice : pendingVideo_) notice.unsequenced.record(code, http);
-    if (unsequenced_.record(code, http) && unsequenced_.used <= 4) {
-        std::fprintf(stderr, "[ParkVideo] event=no_cseq protocol=%s status=%s body_bytes=%zu "
-                     "generation=%llu pending_video=%zu\n",
-                     http ? "HTTP" : "RTSP", ::allplay::UnsequencedReplies::label(code).c_str(),
-                     response.body.size(), (unsigned long long)generation_, pendingVideo_.size());
-    }
-}
-
-void EventChannel::flushUnsequenced(const char* reset)
-{
-    if (!unsequenced_.used) return;
-    const auto elapsed = eventMs() - intervalStarted_;
-    if (!reset && elapsed < 5000) return;
-    std::fprintf(stderr, "[ParkVideo] event=no_cseq_summary generation=%llu elapsed_ms=%llu "
-                 "reason=%s%s\n", (unsigned long long)generation_, (unsigned long long)elapsed,
-                 reset ? reset : "interval", unsequenced_.summary().c_str());
-    unsequenced_ = {};
-}
-
-void EventChannel::expireVideo(const char* reset)
-{
-    if (!reset || !std::strcmp(reset, "disconnect") || !std::strcmp(reset, "rekey"))
-        flushUnsequenced(reset);
-    while (!pendingVideo_.empty()) {
-        const auto& p = pendingVideo_.front();
-        if (!reset && eventMs() - p.started < 5000) break;
-        if (videoNotice_.seq == p.seq) videoNotice_.reply = -1;
-        std::fprintf(stderr, "[ParkVideo] allowed=%d event=no_reply cseq=%llu reason=%s%s%s\n",
-                     p.allowed, (unsigned long long)p.seq, reset ? reset : "timeout",
-                     receiveDelta(p.before).c_str(), p.unsequenced.summary().c_str());
-        pendingVideo_.pop_front();
-    }
-}
-
 void EventChannel::expireIap(const char* reset)
 {
     if (pendingIap_.empty()) return;
@@ -224,21 +169,13 @@ void EventChannel::expireIap(const char* reset)
 void EventChannel::handleReply(const RtspRequest& response)
 {
     // A response may arrive during a blocking read across the timeout boundary.
-    expireVideo();
     expireIap();
-    ++received_.replies;
     uint64_t seq = 0;
     const auto key = replySequence(response, seq);
-    if (key == Sequence::Missing) {
-        ++received_.missing;
-        logUnsequenced(response);
-        return;
-    }
-    if (key == Sequence::Invalid) { ++received_.invalid; return; }
+    if (key != Sequence::Valid) return;
     const auto& status = response.uri;
     if (status.size() != 3 || status[0] < '2' || status[0] > '5' ||
         status[1] < '0' || status[1] > '9' || status[2] < '0' || status[2] > '9') {
-        ++received_.unrelated;
         return;
     }
     const int result = status[0] == '2' ? 1 : -1;
@@ -247,17 +184,8 @@ void EventChannel::handleReply(const RtspRequest& response)
         return;
     }
     const auto matches = [seq](const auto& p) { return p.seq == seq; };
-    auto video = std::find_if(pendingVideo_.begin(), pendingVideo_.end(), matches);
-    if (video != pendingVideo_.end()) {
-        if (videoNotice_.seq == seq) videoNotice_.reply = result;
-        std::fprintf(stderr, "[ParkVideo] allowed=%d event=reply cseq=%llu status=%s elapsed_ms=%llu%s\n",
-                     video->allowed, (unsigned long long)seq, status.c_str(),
-                     (unsigned long long)(eventMs() - video->started), video->unsequenced.summary().c_str());
-        pendingVideo_.erase(video);
-        return;
-    }
     auto it = std::find_if(pendingIap_.begin(), pendingIap_.end(), matches);
-    if (it == pendingIap_.end()) { ++received_.unrelated; return; }
+    if (it == pendingIap_.end()) return;
     std::fprintf(stderr, "[iAP2] event=reply cseq=%llu status=%s elapsed_ms=%llu\n",
                  (unsigned long long)seq, status.c_str(), (unsigned long long)(eventMs()-it->started));
     pendingIap_.erase(it);
@@ -269,7 +197,6 @@ void EventChannel::rekey(const std::vector<uint8_t>& sharedSecret)
     writeKey_ = crypto::hkdfSha512(sharedSecret, "Events-Salt", "Events-Write-Encryption-Key", 32);
     readKey_  = crypto::hkdfSha512(sharedSecret, "Events-Salt", "Events-Read-Encryption-Key", 32);
     expireIap("rekey");
-    expireVideo("rekey");
     cipher_.reset();
     plain_.clear();
     viewArea_ = {};
@@ -297,7 +224,7 @@ void EventChannel::stop()
     if (writer_.joinable()) writer_.join();
 }
 
-bool EventChannel::submit(std::vector<uint8_t> plain, bool droppable, uint64_t iapCseq, int videoAllowed)
+bool EventChannel::submit(std::vector<uint8_t> plain, bool droppable, uint64_t iapCseq)
 {
     constexpr size_t kMaxQueuedBytes = 128 * 1024;
     std::lock_guard<std::mutex> lk(outMu_);
@@ -318,18 +245,13 @@ bool EventChannel::submit(std::vector<uint8_t> plain, bool droppable, uint64_t i
         // A queue full of ACKs means the peer is not reading at all and the connection is dead; drop the oldest to free space
         if (!out_.empty()) {
             iapDrop(out_.front().iapCseq, "queue_full");
-            if (out_.front().videoCseq && videoNotice_.seq == out_.front().videoCseq)
-                videoNotice_.reply = -1;
-            if (out_.front().videoCseq)
-                std::fprintf(stderr, "[ParkVideo] allowed=%d event=drop cseq=%llu reason=queue_full\n",
-                             out_.front().videoAllowed, (unsigned long long)out_.front().videoCseq);
             outBytes_ -= out_.front().plain.size();
             out_.pop_front();
         }
     }
     outBytes_ += plain.size();
     out_.push_back(OutMsg{generation_, std::move(plain), iapCseq,
-                          videoAllowed >= 0 ? cseq_ : 0, videoAllowed, droppable});
+                          droppable});
     outCv_.notify_one();
     return true;
 }
@@ -356,22 +278,10 @@ void EventChannel::writeLoop()
             // A command may already have left the queue when the phone disconnects.
             if (msg.generation != generation_ || !stream_ || !cipher_) {
                 iapDrop(msg.iapCseq, "event_changed");
-                if (msg.videoCseq)
-                    std::fprintf(stderr, "[ParkVideo] allowed=%d event=drop cseq=%llu reason=event_changed\n",
-                                 msg.videoAllowed, (unsigned long long)msg.videoCseq);
-                continue;
-            }
-            if (msg.videoCseq && msg.videoCseq != videoNotice_.seq) {
-                std::fprintf(stderr, "[ParkVideo] allowed=%d event=drop cseq=%llu reason=superseded\n",
-                             msg.videoAllowed, (unsigned long long)msg.videoCseq);
                 continue;
             }
             stream = stream_;
             cipher = cipher_;
-            if (msg.videoCseq) {
-                if (pendingVideo_.size() >= 16) expireVideo("trace_limit");
-                pendingVideo_.push_back({msg.videoCseq, eventMs(), msg.videoAllowed, received_, {}});
-            }
             if (msg.iapCseq) {
                 // Register before writeAll so a fast reply cannot race registration.
                 if (pendingIap_.size() >= 64) expireIap("trace_limit");
@@ -381,18 +291,6 @@ void EventChannel::writeLoop()
 
         auto framed = cipher->encrypt(msg.plain.data(), msg.plain.size());
         const bool ok = stream->writeAll(framed.data(), framed.size());
-        if (msg.videoCseq) {
-            std::fprintf(stderr, "[ParkVideo] allowed=%d event=write cseq=%llu ok=%d\n",
-                         msg.videoAllowed, (unsigned long long)msg.videoCseq, int(ok));
-            if (!ok) {
-                std::lock_guard<std::mutex> lk(mu_);
-                if (msg.generation == generation_ && videoNotice_.seq == msg.videoCseq)
-                    videoNotice_.reply = -1;
-                auto it = std::find_if(pendingVideo_.begin(), pendingVideo_.end(),
-                                       [&](const auto& p){ return p.seq == msg.videoCseq; });
-                if (it != pendingVideo_.end()) pendingVideo_.erase(it);
-            }
-        }
         if (msg.iapCseq) {
             std::fprintf(stderr, "[iAP2] event=write cseq=%llu ok=%d wire_bytes=%zu mono_ms=%llu\n",
                          (unsigned long long)msg.iapCseq, int(ok), framed.size(), (unsigned long long)eventMs());
@@ -422,9 +320,6 @@ void EventChannel::run()
         {
             std::lock_guard<std::mutex> lk(mu_);
             ++generation_;
-            videoNotice_ = {};
-            received_ = {};
-            unsequenced_ = {};
             viewArea_ = {};
             stream_ = std::move(s);
             cipher_ = std::make_shared<ControlCipher>(readKey_.data(), writeKey_.data());
@@ -437,7 +332,6 @@ void EventChannel::run()
             {
                 std::lock_guard<std::mutex> lk(mu_);
                 expireIap();
-                expireVideo();
                 local = stream_;
             }
             if (!local) break;
@@ -450,7 +344,6 @@ void EventChannel::run()
             // decrypt + parse + send ACK (cipher is stateful, so lock for the whole block; writes are small packets and will not block reads for long)
             std::lock_guard<std::mutex> lk(mu_);
             if (!stream_ || !cipher_) break;
-            received_.bytes += size_t(n);
             cipher_->feed(buf, size_t(n));
             std::vector<uint8_t> pt;
             while (cipher_->next(&pt)) {
@@ -468,7 +361,6 @@ void EventChannel::run()
                     continue;
                 }
 
-                ++received_.requests;
                 if (m.method == "POST" && (m.uri.find("/command") != std::string::npos)) {
                     auto root = bplist::parse(m.body.data(), m.body.size());
                     const std::string type = root ? bplist::strOf(bplist::dictGet(root, "type")) : "";
@@ -491,7 +383,6 @@ void EventChannel::run()
         {
             std::lock_guard<std::mutex> lk(mu_);
             expireIap("disconnect");
-            expireVideo("disconnect");
             stream_.reset();
             cipher_.reset();
             plain_.clear();
@@ -510,14 +401,6 @@ uint64_t EventChannel::controlsGeneration() const
 {
     std::lock_guard<std::mutex> lk(mu_);
     return !stop_ && stream_ ? generation_ : 0;
-}
-
-int EventChannel::videoAllowedReply(uint64_t generation, bool allowed) const
-{
-    std::lock_guard<std::mutex> lk(mu_);
-    if (stop_ || !stream_ || !generation || generation != generation_ ||
-        videoNotice_.allowed != int(allowed)) return 0;
-    return videoNotice_.reply;
 }
 
 int EventChannel::viewAreaReply(uint64_t generation) const
@@ -568,15 +451,6 @@ bool EventChannel::sendCommand(const std::shared_ptr<core::bplist::Value>& cmd, 
     return sendCommandImpl(cmd, false, generation, trackViewArea);
 }
 
-bool EventChannel::sendVideoAllowed(bool allowed, uint64_t generation, bool videoActive)
-{
-    if (!generation) return false;
-    auto cmd = bplist::dict({{"type", bplist::str("setVideoPlaybackAllowed")},
-        {"params", bplist::dict({{"videoPlaybackAllowed", bplist::boolean(allowed)},
-                                {"playbackStatus", bplist::str(allowed && videoActive ? "video" : "idle")}})}});
-    return sendCommandImpl(cmd, false, generation, false, nullptr, 0, int(allowed));
-}
-
 bool EventChannel::sendIapMessage(const std::vector<uint8_t>& data, uint64_t generation)
 {
     const auto cmd = bplist::dict({
@@ -600,7 +474,7 @@ bool EventChannel::sendTouch(const std::vector<TouchPoint>& contacts)
 
 bool EventChannel::sendCommandImpl(const std::shared_ptr<core::bplist::Value>& cmd, bool droppable,
                                    uint64_t generation, bool trackViewArea,
-                                  const std::vector<uint8_t>* iap, uint64_t streamId, int videoAllowed)
+                                  const std::vector<uint8_t>* iap)
 {
     // Only "build plaintext + enqueue" here; the actual encryption and send happen in the write thread,
     // so the UI thread never blocks in send() (this was the root cause of "freezes while swiping").
@@ -618,11 +492,6 @@ bool EventChannel::sendCommandImpl(const std::shared_ptr<core::bplist::Value>& c
                       "Content-Length: %zu\r\n"
                       "CSeq: %llu\r\n\r\n",
                       body.size(), (unsigned long long)++cseq_);
-        if (streamId) {
-            const auto used = std::strlen(head) - 2; // insert before the empty line
-            std::snprintf(head + used, sizeof head - used, "X-Apple-StreamID: %llu\r\n\r\n",
-                          (unsigned long long)streamId);
-        }
         wire.assign(head, head + std::strlen(head));
         wire.insert(wire.end(), body.begin(), body.end());
         if (iap) {
@@ -635,11 +504,7 @@ bool EventChannel::sendCommandImpl(const std::shared_ptr<core::bplist::Value>& c
                          kind, f.size(), body.size(), body.size() >= 32 ? unsigned(body[body.size()-26]) : 0u,
                          wire.size(), (unsigned long long)eventMs());
         }
-        if (!submit(std::move(wire), droppable, iap ? cseq_ : 0, videoAllowed)) return false;
-        if (videoAllowed >= 0) videoNotice_ = {cseq_, videoAllowed, 0};
-        if (videoAllowed >= 0)
-            std::fprintf(stderr, "[ParkVideo] allowed=%d event=queued cseq=%llu\n",
-                         videoAllowed, (unsigned long long)cseq_);
+        if (!submit(std::move(wire), droppable, iap ? cseq_ : 0)) return false;
         if (trackViewArea) viewArea_ = {cseq_, 0};
         return true;
     }

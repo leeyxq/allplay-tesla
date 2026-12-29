@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "settings.h"
+#include "optional_services.h"
 #define CARPLAY_CONTROLS_CAIRO
 #include "carplay_controls.h"
 #include <errno.h>
@@ -186,6 +187,8 @@ static bool refresh_switches(AllPlaySettings *s, long long now) {
     s->mfi_missing = next.mfi_missing;
     s->radios = next.radios;
     s->network = network;
+    if (sync_confirmed(&s->usb, available ? access(ALLPLAY_USB_FLAG, F_OK) == 0 : -1, now))
+        changed = true;
     if (sync_confirmed(&s->va_block, available ? next.va_block : -1, now)) changed = true;
     if (sync_confirmed(&s->sim_share, available ? next.sim_share : SIM_SHARE_UNAVAILABLE, now))
         changed = true;
@@ -249,7 +252,7 @@ static int hotspot_info_height(const AllPlaySettings *s) {
 }
 
 static int advanced_height(const AllPlaySettings *s) {
-    return ADVANCED_ROW_H * (s->native ? 6 : 2) + hotspot_info_height(s);
+    return ADVANCED_ROW_H * (s->native ? 7 : 2) + hotspot_info_height(s);
 }
 
 // The original settings page defines the initial scale and top inset.
@@ -442,6 +445,12 @@ static SettingsAction confirmed_action(const AllPlaySettings *s, bool sim) {
     return control->state ? SETTINGS_VA_BLOCK_OFF : SETTINGS_VA_BLOCK_ON;
 }
 
+static SettingsAction usb_action(const AllPlaySettings *s) {
+    const ConfirmedSwitch *control = &s->usb;
+    if (!s->native || control->state < 0 || control->wait_until) return SETTINGS_DISABLED;
+    return control->state ? SETTINGS_USB_OFF : SETTINGS_USB_ON;
+}
+
 static SettingsAction advanced_action(const AllPlaySettings *s, double x, double y) {
     if (y < ADVANCED_ROW_H) return confirmed_action(s, false);
     if (y < 2 * ADVANCED_ROW_H) return confirmed_action(s, true);
@@ -458,6 +467,7 @@ static SettingsAction advanced_action(const AllPlaySettings *s, double x, double
         return SETTINGS_DISABLED;
     }
     if (y < 6 * ADVANCED_ROW_H) return SETTINGS_GEOFENCE;
+    if (y < 7 * ADVANCED_ROW_H) return usb_action(s);
     return SETTINGS_DISABLED;
 }
 
@@ -619,6 +629,18 @@ void settings_activate(AllPlaySettings *s, SettingsAction action) {
         if (!s->native || !s->open || searching(s) || s->confirm_id[0]) break;
         s->geofence = !s->geofence;
         break;
+    case SETTINGS_USB_ON:
+    case SETTINGS_USB_OFF: {
+        if (!s->open || searching(s) || s->confirm_id[0]) break;
+        long long now = now_ms();
+        refresh_switches(s, now);
+        if (action != usb_action(s)) break;
+        ConfirmedSwitch *control = &s->usb;
+        bool sent = ask_allplay_rootd("usb-diagnostics", control->state ? "off" : "on");
+        control->wait_until = sent ? now + 9000 : 0;
+        control->error = sent ? NULL : "发送失败，请重试";
+        break;
+    }
     case SETTINGS_VA_BLOCK_ON:
     case SETTINGS_VA_BLOCK_OFF:
     case SETTINGS_SIM_SHARE_ON:
@@ -1150,6 +1172,12 @@ static void advanced_settings(cairo_t *c, const AllPlaySettings *s) {
     top += ADVANCED_ROW_H;
     divider(c, top);
     draw_geofence(c, s, top + ADVANCED_ROW_H/2);
+    top += ADVANCED_ROW_H;
+    divider(c, top);
+    int y = top + ADVANCED_ROW_H/2;
+    label(c, "USB 自动诊断", 188, y - 13, 30, true, INK);
+    label(c, "向可写 U 盘导出文件和日志，可能含个人信息。", 188, y + 18, 21, false, SECONDARY);
+    draw_confirmed_switch(c, y, &s->usb);
 }
 
 static void devices(cairo_t *c, const AllPlaySettings *s) {

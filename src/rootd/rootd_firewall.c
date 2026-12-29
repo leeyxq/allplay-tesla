@@ -52,11 +52,10 @@ static bool discover(Policy *p, unsigned direction) {
     return declared && p->before[direction] != 0;
 }
 
-enum { TCP_IN, UDP_IN, LOCAL_OUT, SSDP_IN, SSDP_OUT, RULE_COUNT };
+enum { TCP_IN, UDP_IN, LOCAL_OUT, RULE_COUNT };
 
 static int rule(const Policy *p, unsigned part, const char *op) {
-    bool out = part == LOCAL_OUT || part == SSDP_OUT;
-    bool ssdp = part == SSDP_IN || part == SSDP_OUT;
+    bool out = part == LOCAL_OUT;
     char uid[24], net[19], pos[16];
     if (!hotspot_network(&p->link, net)) return -1;
     snprintf(pos, sizeof pos, "%u", p->before[out]);
@@ -66,16 +65,12 @@ static int rule(const Policy *p, unsigned part, const char *op) {
     if (!strcmp(op, "-I")) args[n++] = pos;
     args[n++] = out ? "-o" : "-i"; args[n++] = p->link.ifname;
     args[n++] = "-s"; args[n++] = out ? p->link.ip : net;
-    args[n++] = "-d"; args[n++] = ssdp ? "239.255.255.250" : (out ? net : p->link.ip);
+    args[n++] = "-d"; args[n++] = out ? net : p->link.ip;
     if (out) {
         args[n++] = "-m"; args[n++] = "owner";
         args[n++] = "--uid-owner"; args[n++] = uid;
     }
-    if (ssdp) {
-        args[n++] = "-p"; args[n++] = "udp";
-        if (out) { args[n++] = "--sport"; args[n++] = "1900"; }
-        args[n++] = "--dport"; args[n++] = "1900";
-    } else if (!out) {
+    if (!out) {
         // AirPlay negotiates additional media ports per session.
         args[n++] = "-p"; args[n++] = part ? "udp" : "tcp";
     }
@@ -117,11 +112,6 @@ bool rootd_firewall_sync(const Hotspot *link, uid_t uid, long long now_ms) {
         int exists = rule(&active, i, "-C");
         if (!exists) continue;
         if (exists != 1 || rule(&active, i, "-I")) {
-            // Optional discovery must not tear down a working CarPlay link.
-            if (i >= SSDP_IN) {
-                recheck = now_ms + 5000;
-                return true;
-            }
             withdraw(); // Roll back only our own partial installation.
             return false;
         }

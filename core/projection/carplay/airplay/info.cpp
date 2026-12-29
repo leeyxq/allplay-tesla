@@ -125,7 +125,7 @@ Ptr viewArea(int width, int height, bool splitEnabled)
 
 }  // namespace
 
-std::vector<uint8_t> buildInfoPlist(const DeviceInfo& info, const VideoPlaybackOffer& offer,
+std::vector<uint8_t> buildInfoPlist(const DeviceInfo& info,
                                     bool screenHevc)
 {
     const int width = info.width, height = info.height;
@@ -147,13 +147,6 @@ std::vector<uint8_t> buildInfoPlist(const DeviceInfo& info, const VideoPlaybackO
         {"viewAreas",        array(std::move(areas))},
         {"initialViewArea",  u(0)},
     };
-    if (offer.videoPlaybackInfo) {
-        // Generic AirPlay readers may only inspect width and height. Always
-        // describe the main display, independently of the active view area.
-        display.emplace_back("width", u(width));
-        display.emplace_back("height", u(height));
-        if (info.fps > 0) display.emplace_back("refreshRate", bplist::real(1.0 / info.fps));
-    }
     if (splitEnabled) {
         display.emplace_back("viewAreaTransitionControl", boolean(true));
         display.emplace_back("adjacentViewAreas", array({u(1)}));
@@ -217,7 +210,7 @@ std::vector<uint8_t> buildInfoPlist(const DeviceInfo& info, const VideoPlaybackO
 
     std::vector<std::pair<std::string, Ptr>> root = {
         {"sourceVersion", str(kSourceVersion)},
-        {"features",      u(info.features | offer.additionalFeatures)},
+        {"features",      u(info.features)},
         {"statusFlags",   u(4)},
         {"model",         str("AllPlay1,1")},
         {"manufacturer",  str("AllPlay")},
@@ -237,14 +230,9 @@ std::vector<uint8_t> buildInfoPlist(const DeviceInfo& info, const VideoPlaybackO
         {"displays",      array(displays)},
         {"hidDevices",    array(hidDevices)},
     };
-    // Screen codec capability is independent of parked video playback.
     if (screenHevc) root.emplace_back("hevcInfo", dict({}));
     const auto btMac = info.readBtMac ? info.readBtMac() : info.btMac;
     if (!btMac.empty()) root.emplace_back("bluetoothIDs", array({str(btMac)}));
-    if (offer.videoPlaybackInfo) {
-        root.emplace_back("videoPlaybackInfo", offer.videoPlaybackInfo);
-        root.emplace_back("playbackCapabilities", offer.playbackCapabilities);
-    }
     return bplist::serialize(dict(std::move(root)));
 }
 

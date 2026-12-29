@@ -205,6 +205,13 @@ int main(void) {
     CHECK(rootd_control_take_va_block() == -1);
     CHECK(rootd_control_take_sim_share() == -1);
 
+    CHECK(rootd_control_take_usb() == -1);
+    submit(sender, "usb-diagnostics on");
+    CHECK(take_wake(wake) == 1 && rootd_control_take_usb() == 1);
+    submit(sender, "usb-diagnostics off");
+    CHECK(take_wake(wake) == 1 && rootd_control_take_usb() == 0);
+    CHECK(rootd_control_take_usb() == -1);
+
     // Advanced switches are independent of Bluetooth and hotspot readiness.
     submit(sender, "va-block on\n");
     CHECK(take_wake(wake) == 1 && !rootd_control_pending() && !atomic_load(&pauses));
@@ -335,6 +342,12 @@ int main(void) {
     submit(sender, PAIR PHONE);
     submit(sender, CANCEL);
     submit(sender, "hotspot on");
+    // Drain the invalid requests before changing the authorized executable.
+    // Otherwise the next reader can accept a queued heartbeat as its own.
+    char byte;
+    for (int i = 0; i < 1000 && recv(fd, &byte, 1, MSG_PEEK | MSG_DONTWAIT) > 0; ++i)
+        usleep(1000);
+    CHECK(recv(fd, &byte, 1, MSG_PEEK | MSG_DONTWAIT) < 0 && errno == EAGAIN);
     // A matching UID is not enough. Root may still toggle the radios; every
     // other executable, including one running as the UI user, must not.
     if (getuid() == 0) {
@@ -354,17 +367,21 @@ int main(void) {
     previous = atomic_load(&beats);
     submit(sender, "va-block on");
     submit(sender, "sim-share on");
+    submit(sender, "usb-diagnostics on");
     submit(sender, "rx idle");
     wait_beats(previous + 1, RX_IDLE);
     CHECK(rootd_control_take_va_block() == (getuid() == 0 ? 1 : -1));
     CHECK(rootd_control_take_sim_share() == (getuid() == 0 ? 1 : -1));
-    if (getuid() == 0) CHECK(take_wake(wake) == 2);
+    CHECK(rootd_control_take_usb() == (getuid() == 0 ? 1 : -1));
+    if (getuid() == 0) CHECK(take_wake(wake) == 3);
     else {
         struct pollfd p = {wake, POLLIN, 0};
         CHECK(poll(&p, 1, 0) == 0);
     }
     rootd_control_stop();
     if (getuid() != 0) {
+        int pauses_before = atomic_load(&pauses);
+        CHECK(pauses_before == 5); // Four coalesced radio taps and one before shutdown.
         // The sender is neither the approved UID nor root.
         wake = rootd_control_start(fd, (uid_t)-1, SELF, SELF, NULL);
         CHECK(wake >= 0);
@@ -385,7 +402,7 @@ int main(void) {
         CHECK(rootd_control_take_va_block() == -1);
         CHECK(rootd_control_take_sim_share() == -1);
         rootd_control_stop();
-        CHECK(atomic_load(&beats) == previous + 1 && atomic_load(&pauses) == 6);
+        CHECK(atomic_load(&beats) == previous + 1 && atomic_load(&pauses) == pauses_before);
     }
     test_info_socket(fd);
     close(sender);

@@ -15,7 +15,6 @@
 
 #include "airplay/audio_stream.h"
 #include "location.h"
-#include "park_protocol.h"
 #include "airplay/control_cipher.h"
 #include "airplay/event_channel.h"
 #include "airplay/info.h"
@@ -57,7 +56,6 @@ struct SessionConfig {
     ::allplay::LocationSource   locationFix;
     ::allplay::StatusSource     vehicleStatus;
     ::allplay::ProjectionServices projectionServices;
-    std::shared_ptr<::allplay::ParkVideo> parkVideo;
     int                         width = 1280;         ///< negotiated resolution
     int                         height = 720;
 };
@@ -77,10 +75,6 @@ public:
     ControlKeys takeControlKeys() { controlKeysReady_ = false; return controlKeys_; }
 
     bool sessionActive() const { return sessionActive_; }
-    core::UdpPeer pairedPhone() const {
-        std::lock_guard<std::mutex> guard(peerMutex_);
-        return sessionActive() ? pairedPhone_ : core::UdpPeer{};
-    }
 
     /// Connecting: an RTSP request from the iPhone has been received (pairing/verification/negotiation), but RECORD has not been reached yet (session not fully established).
     bool connecting() const { return connecting_ && !sessionActive_; }
@@ -134,7 +128,6 @@ private:
     bool                        recording_ = false; // RTSP control thread only
     // Before SETUP advertise local capability. Afterwards mirror the agreed feature set.
     std::optional<bool>         screenHevc_;
-    bool                        advertiseParkVideo_ = true;
     int                         width_ = 1280, height_ = 720;
     template<class T> struct Stream {
         uint64_t type, scid;
@@ -158,8 +151,6 @@ private:
     // Written by the RTSP connection thread and read by the main thread; with dual channels it is also read by the
     // accept thread of **the other channel** (mutual exclusion gate), so it must be atomic, not a bare bool.
     std::atomic<bool> sessionActive_{false};
-    mutable std::mutex peerMutex_;
-    core::UdpPeer pairedPhone_{};
     std::atomic<bool> phoneSupportsViewAreas_{false};
     std::atomic<bool> connecting_{false};   ///< an RTSP request has been received (the iPhone is connecting)
 
@@ -168,7 +159,6 @@ private:
     ::allplay::StatusSource vehicleStatus_;
     ::allplay::ProjectionServices projectionServices_;
     std::unique_ptr<::allplay::IapProjection> locationLink_;
-    ::allplay::ParkProtocol park_;
 
     std::unique_ptr<core::IUdpSocket> ntpSock_;
     std::thread       ntpThread_;

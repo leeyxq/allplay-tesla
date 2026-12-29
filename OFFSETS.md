@@ -107,7 +107,7 @@ inject/allplay_sched4.so
    `cmake/qtcar.appbox` 后重建 `allplay-rootd` 和 `allplay_sched4.so`。
 4. `-D` 参数仍可用于传入与配置文件一致的值；更改配置值应改上述配置文件。
 
-`ALLPLAY_QTCAR_NATIVE`、`ALLPLAY_BUILD_PLUGIN`、`ALLPLAY_USE_SYSTEM_MEDIA` 是编译开关，不是数字偏移。
+`ALLPLAY_QTCAR_NATIVE`、`ALLPLAY_BUILD_PLUGIN` 是编译开关，不是数字偏移。
 音视频缓冲区下标、协议字段位置和媒体文件的动态读取位置由运行时计算，也不属于上述偏移。
 
 ## 5. Build ID（非偏移）
