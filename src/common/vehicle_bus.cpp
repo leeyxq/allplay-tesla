@@ -2,12 +2,15 @@
 #include "input_privacy.h"
 #include <dbus/dbus.h>
 #include <fcntl.h>
+#include <poll.h>
+#include <sys/eventfd.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cerrno>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
@@ -137,6 +140,7 @@ struct VehicleBus::Impl {
     const bool gui;
     std::mutex mutex;
     std::condition_variable wake;
+    const int signalFd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     std::atomic<bool> stop{false};
     std::deque<Packet> inbound, outbound;
     uint64_t serial = 0, active = 0;
@@ -146,8 +150,34 @@ struct VehicleBus::Impl {
     explicit Impl(bool role) : gui(role), worker([this]{ run(); }) {}
     ~Impl() {
         stop = true;
-        wake.notify_one();
+        notify();
         worker.join();
+        if (signalFd >= 0) close(signalFd);
+    }
+
+    void notify() {
+        wake.notify_one();
+        if (signalFd >= 0)
+            while (eventfd_write(signalFd, 1) < 0 && errno == EINTR) {}
+    }
+
+    // Wait on the private bus and local outbound queue together. Preserve
+    // the peer-verification deadline even on a completely idle connection.
+    void waitBus(DBusConnection *c, Clock::time_point next) {
+        int fd = -1;
+        if (signalFd < 0 || !dbus_connection_get_unix_fd(c, &fd)) {
+            pause(10);
+            return;
+        }
+        if (dbus_connection_get_dispatch_status(c) == DBUS_DISPATCH_DATA_REMAINS) return;
+        auto ms = std::chrono::ceil<std::chrono::milliseconds>(next - Clock::now()).count();
+        if (ms <= 0) return;
+        pollfd fds[] = {{fd, POLLIN, 0}, {signalFd, POLLIN, 0}};
+        if (dbus_connection_has_messages_to_send(c)) fds[0].events |= POLLOUT;
+        if (poll(fds, 2, int(ms)) > 0 && (fds[1].revents & POLLIN)) {
+            eventfd_t count;
+            eventfd_read(signalFd, &count);
+        }
     }
 
     void status(const char *s) {
@@ -254,7 +284,8 @@ struct VehicleBus::Impl {
                     next = Clock::now() + (peer.empty()?150ms:500ms);
                 }
                 if (!peer.empty() && !exchange(c.get(),peer)) break;
-                pause(peer.empty()?75:10);
+                if (peer.empty()) pause(75);
+                else waitBus(c.get(), next);
             }
             offline();
             c.reset();
@@ -279,7 +310,7 @@ bool VehicleBus::send(uint64_t epoch, const void *data, size_t size) {
     std::lock_guard<std::mutex> lock(impl->mutex);
     if (epoch != impl->active || impl->outbound.size() >= capacity) return false;
     impl->outbound.push_back(p);
-    impl->wake.notify_one();
+    impl->notify();
     return true;
 }
 

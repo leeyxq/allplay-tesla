@@ -40,7 +40,7 @@ if [ "$mode" != --qtcar ]; then
     "$run/allplay-loopback" --check
 fi
 "$test_bin/test-allplay-layout"
-timeout 25 python3 /src/tests/test_receiver_touch.py "$run" sample.h264
+timeout 30 python3 /src/tests/test_receiver_touch.py "$run" sample.h264
 timeout 45 python3 -B /src/tests/test_video_pacing.py "$run" sample.h264
 timeout 35 python3 -B /src/tests/test_keyframe_recovery.py "$run" sample.h264
 for test in test-event-controls test-location test-adapter-address test-hotspot test-hotspot-receiver test-rootd-adapter test-rootd-input-peers test-rootd-iap2 test-rootd-state test-rootd-wifi test-rootd-firewall test-receiver-status test-rootd-control test-rootd-devices; do

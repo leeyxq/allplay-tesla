@@ -33,6 +33,16 @@ int main() {
         allplay::ReceiverStatus status;
         status.update(false, false, t);
         expect("rx idle");
+        status.standby(false,t);
+        expect("");
+        status.standby(true,t);
+        expect("rx display quiet");
+        status.standby(true,t+1500ms);
+        expect("");
+        status.standby(true,t+2s);
+        expect("rx display quiet");
+        status.standby(false,t+2050ms);
+        expect("rx display awake");
         status.inputs(false,t);
         expect("rx inputs waiting");
         status.inputs(true,t+10ms);

@@ -516,9 +516,11 @@ static void publish_ota_switch(View *v, int *timeout) {
     if (!v->ota_atom) return;
     int64_t now = monotonic_ms();
     if (now >= v->next_ota_read) {
-        v->next_ota_read = now + 400;
         RootdState s;
         bool enabled = rootd_state_read(getenv("ALLPLAY_ROOTD_STATE"), &s) && s.va_block == 1;
+        // Keep the existing lease cadence for an opted-in setting. An
+        // inactive, hidden view only needs a slow configuration recheck.
+        v->next_ota_read = now + (enabled || v->mapped || v->settings.open ? 400 : 2000);
         unsigned long report[] = {v->win, enabled, enabled ? allplay_boot_seconds() : 0};
         if (memcmp(report, v->ota_report, sizeof report)) {
             memcpy(v->ota_report, report, sizeof report);
@@ -1054,6 +1056,8 @@ static int run(View *v, Atom close_atom, Atom protocols, Atom input) {
     // negotiated by the previous viewer before this one publishes a surface.
     const char *mode = getenv("ALLPLAY_RAW_TIMING");
     bool raw_timing = v->qtcar_native && mode && !strcmp(mode, "1");
+    const char *pulse = getenv("ALLPLAY_IDLE_PULSE");
+    bool idle_pulse = raw_timing && pulse && !strcmp(pulse, "1");
     bool timed = false, fresh = false;
     int64_t received = 0;
     size_t used = 0, frame_size = v->tagged ? 0 : (size_t)v->video.w * v->video.h * 4;
@@ -1283,6 +1287,10 @@ static int run(View *v, Atom close_atom, Atom protocols, Atom input) {
             if (!frame_size) {
                 uint32_t w = header[0] | ((uint32_t)header[1] << 8) |
                              ((uint32_t)header[2] << 16) | ((uint32_t)header[3] << 24);
+                if (idle_pulse && w == CARPLAY_IDLE_PULSE) {
+                    if (v->ready && incoming_status) report_frame(v);
+                    continue;
+                }
                 incoming_decoder = raw_timing ? carplay_raw_decoder(w) : CARPLAY_DECODE_UNKNOWN;
                 incoming_codec = raw_timing ? carplay_frame_codec(w) : CARPLAY_CODEC_UNKNOWN;
                 w &= ~(incoming_decoder | incoming_codec);
@@ -1307,7 +1315,8 @@ static int run(View *v, Atom close_atom, Atom protocols, Atom input) {
                 continue;
             source_changed = incoming_width != v->video.w;
             area_changed = incoming_compact != v->compact;
-            if (v->area_deadline && v->swap != SWAP_PRESSED && !source_changed && !area_changed) continue;
+            if (!incoming_status && v->area_deadline && v->swap != SWAP_PRESSED &&
+                !source_changed && !area_changed) continue;
             if ((v->dynamic || source_changed) && !apply_layout(v, incoming_width)) {
                 fprintf(stderr, "Cannot resize video surface\n");
                 return 1;

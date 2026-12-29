@@ -1,5 +1,6 @@
 // Lab supervisor. Run as tesla with stdout pointing to the worker status file.
 // The offscreen X window has its own lifetime, independent of QtCar's UI.
+#define _DEFAULT_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #include <dirent.h>
 #include <errno.h>
@@ -19,6 +20,8 @@
 #include <unistd.h>
 #include "carplay_controls.h"
 #include "carplay_log.h"
+#include "restart_window.h"
+#include "idle_frame.h"
 
 static volatile sig_atomic_t stopping;
 static void request_stop(int sig) { (void)sig; stopping = 1; }
@@ -92,7 +95,7 @@ typedef struct {
     // The demo goes directly to the viewer. For AllPlay keep a complete
     // frame boundary so a replacement viewer never starts mid-pixel.
     unsigned char *frame;
-    size_t used, size, sent;
+    size_t used, size, sent, last_size;
 } Source;
 
 static int start_source(Source *s) {
@@ -162,7 +165,8 @@ static int relay(Source *s, int output) {
         if (n < 0 && errno == EINTR) continue;
         if (n < 0 && errno == EAGAIN) {
             struct pollfd fd = {sending ? output : s->video, sending ? POLLOUT : POLLIN, 0};
-            if (poll(&fd, 1, 100) <= 0) break;
+            // A new frame wakes poll immediately. Avoid ten idle ticks per second.
+            if (poll(&fd, 1, !sending && !s->used ? 500 : 100) <= 0) break;
             continue;
         }
         if (n <= 0) return sending ? VIEW_LOST : SOURCE_LOST;
@@ -177,6 +181,12 @@ static int relay(Source *s, int output) {
             if (s->size == 4 && s->used == 4) {
                 unsigned width = s->frame[0] | (s->frame[1] << 8);
                 const unsigned flags = s->frame[2] | ((unsigned)s->frame[3] << 8);
+                if (s->mode == QTCAR_NATIVE && !s->loopback &&
+                    width == CARPLAY_IDLE_PULSE && !flags) {
+                    if (s->last_size) carplay_discard_pixels(s->frame, s->last_size);
+                    s->last_size = 0;
+                    continue;
+                }
                 if (s->mode == QTCAR_NATIVE && !s->loopback)
                     width &= ~(carplay_raw_decoder(width) | carplay_frame_codec(width));
                 const bool native = s->mode == QTCAR_NATIVE && width == CARPLAY_WIDE;
@@ -188,6 +198,7 @@ static int relay(Source *s, int output) {
                     return SOURCE_LOST;
                 }
                 s->size += width * carplay_frame_height(width, s->mode == QTCAR_NATIVE) * 4;
+                s->last_size = s->size;
             }
         }
     }
@@ -197,10 +208,11 @@ static int relay(Source *s, int output) {
 static bool reset_view(Source *s) {
     // A killed view may leave a press active. Only change the event pipe
     // flags while it has no other writer. A wedged receiver gets restarted.
-    const char cancel[] = "cancel 0 0\n";
+    const char *cancel = s->mode == QTCAR_NATIVE && !s->loopback ?
+        "cancel 0 0\nredraw 0 0\n" : "cancel 0 0\n";
     s->sent = 0;
     return !fcntl(s->events, F_SETFL, O_NONBLOCK) &&
-           write(s->events, cancel, sizeof cancel - 1) == sizeof cancel - 1 &&
+           write(s->events, cancel, strlen(cancel)) == (ssize_t)strlen(cancel) &&
            !fcntl(s->events, F_SETFL, 0);
 }
 
@@ -262,12 +274,14 @@ int main(int argc, char **argv) {
         if (setenv("CARPLAY_PREVIEW", "1", 1)) { perror("setenv"); return 1; }
     } else unsetenv("CARPLAY_PREVIEW");
     if (native && !source.loopback) {
-        if (setenv("ALLPLAY_RAW_TIMING", "1", 1) || setenv("ALLPLAY_RAW_DECODER", "1", 1) ||
+        if (setenv("ALLPLAY_IDLE_PULSE", "1", 1) ||
+            setenv("ALLPLAY_RAW_TIMING", "1", 1) || setenv("ALLPLAY_RAW_DECODER", "1", 1) ||
             setenv("ALLPLAY_RAW_CODEC", "1", 1)) {
             perror("setenv");
             return 1;
         }
     } else {
+        unsetenv("ALLPLAY_IDLE_PULSE");
         unsetenv("ALLPLAY_RAW_TIMING");
         unsetenv("ALLPLAY_RAW_DECODER");
         unsetenv("ALLPLAY_RAW_CODEC");
@@ -305,6 +319,7 @@ int main(int argc, char **argv) {
     }
     unsigned generation = 0;
     int backoff = 1;
+    RestartWindow failures = {0};
     while (!shutdown_requested()) {
         pid_t view = 0;
         int output = -1, heartbeat = -1;
@@ -359,9 +374,14 @@ int main(int argc, char **argv) {
         }
         if (stopping) break;
         if (millis() - start >= 30000) backoff = 1;
-        fprintf(stderr, "restarting %s in %ds\n", source.pid > 0 ? "view" : "both workers", backoff);
-        const long long retry = millis() + backoff * 1000;
-        while (!shutdown_requested() && millis() < retry) poll(NULL, 0, 100);
+        int delay = backoff;
+        if (native && !source.loopback && !retained && restart_cooldown(&failures, millis())) {
+            fputs("Three receiver failures in five minutes, cooling down\n", stderr);
+            delay = 60;
+        }
+        fprintf(stderr, "restarting %s in %ds\n", source.pid > 0 ? "view" : "both workers", delay);
+        const long long retry = millis() + delay * 1000;
+        while (!shutdown_requested() && millis() < retry) poll(NULL, 0, delay == 60 ? 1000 : 100);
         if (backoff < 16) backoff *= 2;
     }
     stop_pair(source.pid, 0);

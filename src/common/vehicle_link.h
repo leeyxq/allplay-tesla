@@ -14,6 +14,7 @@ struct VehicleState {
     LocationFix fix;
     VehicleStatus status;
     VehicleMotion motion;
+    bool quietDisplay = false; // Local standby hint only, never sent to the phone.
 };
 
 struct VehicleMessage {

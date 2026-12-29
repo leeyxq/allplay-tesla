@@ -59,6 +59,9 @@ static inline CarplayDecoder carplay_raw_decoder(uint32_t tag) {
 // Static pages have no arrival timestamp. Reserve one otherwise unused
 // value in non-fresh frames so even the first page can fill the viewport.
 #define CARPLAY_STATUS_FRAME (CARPLAY_TIMED_FRAME | (1u << 17))
+// Zero width is never a video frame. Negotiated native receivers send only
+// this four-byte header to keep a cached waiting page alive end-to-end.
+#define CARPLAY_IDLE_PULSE 0u
 static inline uint32_t carplay_raw_timing(bool fresh, int64_t arrival_us) {
     if (!fresh) return CARPLAY_TIMED_FRAME;
     if (arrival_us <= 0) return 0;

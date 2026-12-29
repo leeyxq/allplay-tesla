@@ -404,6 +404,36 @@ int main(void) {
         rootd_control_stop();
         CHECK(atomic_load(&beats) == previous + 1 && atomic_load(&pauses) == pauses_before);
     }
+    wake = rootd_control_start(fd, getuid(), SELF, SELF, NULL);
+    CHECK(wake >= 0);
+    previous = atomic_load(&beats);
+    submit(sender, "rx idle");
+    submit(sender, "rx display quiet"); // no confirmed input link
+    submit(sender, "rx idle");
+    wait_beats(previous + 2, RX_IDLE);
+    CHECK(!rootd_control_quiet());
+    submit(sender, "rx inputs ready");
+    submit(sender, "rx display quiet");
+    CHECK(take_wake(wake) == 1 && rootd_control_quiet());
+    submit(sender, "rx display quiet"); // renew without waking the main thread
+    submit(sender, "rx inputs waiting");
+    CHECK(take_wake(wake) == 1 && !rootd_control_quiet());
+    submit(sender, "rx inputs ready");
+    submit(sender, "rx display quiet");
+    CHECK(take_wake(wake) == 1 && rootd_control_quiet());
+    submit(sender, "rx connecting");
+    CHECK(take_wake(wake) == 1 && !rootd_control_quiet());
+    submit(sender, "rx active");
+    submit(sender, "rx display quiet");
+    submit(sender, "rx active");
+    wait_beats(previous + 5, RX_ACTIVE);
+    CHECK(!rootd_control_quiet());
+    submit(sender, "rx idle");
+    submit(sender, "rx display quiet");
+    CHECK(take_wake(wake) == 1 && rootd_control_quiet());
+    submit(sender, "rx display awake");
+    CHECK(take_wake(wake) == 1 && !rootd_control_quiet());
+    rootd_control_stop();
     test_info_socket(fd);
     close(sender);
     close(fd);

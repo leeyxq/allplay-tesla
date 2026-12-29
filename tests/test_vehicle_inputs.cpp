@@ -202,11 +202,14 @@ void transport(const VehicleState &state) {
         auto poll = [&] { return waitFor([&]{ return host.pollHost(); }); };
         CHECK(waitFor([&]{ pump.request(0,true); return host.pollHost(); }));
         CHECK(!host.wantsLocation() && !host.ownsMedia());
-        CHECK(host.publish(state) && !host.key(WheelAction::Next, true));
+        auto quiet = state;
+        quiet.quietDisplay = true;
+        CHECK(host.publish(quiet) && !host.key(WheelAction::Next, true));
         CHECK(read() && !message.state.fix.valid && message.state.rightHandDrive == 1);
+        CHECK(message.state.quietDisplay);
         pump.request(11, false);
         CHECK(poll() && host.session() == 11);
-        CHECK(host.publish(state) && read() && !message.state.fix.valid);
+        CHECK(host.publish(quiet) && read() && !message.state.fix.valid && !message.state.quietDisplay);
         CHECK(!message.state.status.requested && std::isnan(message.state.status.rangeKm));
         pump.request(11, false, true, outsideField);
         CHECK(poll() && host.requestedStatus() == outsideField && !host.wantsLocation());

@@ -33,7 +33,7 @@ struct Update {
     double speedMps = LocationFix::missing;
     int8_t charging = -1, warning = -1;
     char gear = 0;
-    uint8_t reserved[5]{};
+    uint8_t quietDisplay = 0, reserved[4]{};
 };
 constexpr unsigned isKey = 1, hasFix = 2;
 constexpr unsigned requestFix = 1, ownMedia = 2, navigationAudio = 4;
@@ -115,6 +115,7 @@ bool VehicleLink::transmit(const VehicleMessage &message) {
     } else {
         u.rhd = message.state.rightHandDrive;
         u.night = message.state.night;
+        u.quietDisplay = !generation && message.state.quietDisplay;
         const auto &status = message.state.status;
         const auto mask = requestedStatus() & status.requested;
         if (mask & rangeFields) u.rangeKm = status.rangeKm;
@@ -218,6 +219,7 @@ bool VehicleLink::receive(VehicleMessage &message) {
             message = {};
             message.state.rightHandDrive = u.rhd;
             message.state.night = u.night;
+            message.state.quietDisplay = !generation && u.quietDisplay == 1;
             if (fields && fields == (h.flags & statusFields))
                 message.state.status = {u.rangeKm, u.outsideC, u.insideC, fields, u.soc,
                                         u.energy, u.capacity, u.maxRange, u.charging, u.warning};

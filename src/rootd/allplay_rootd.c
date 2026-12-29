@@ -40,6 +40,7 @@
 #include "rootd_sim_share.h"
 #include "hotspot_info.h"
 #include "rootd_control.h"
+#include "rootd_power.h"
 #include "rootd_discovery.h"
 #include "rootd_domain.h"
 #include "rootd_rebootguard.h"
@@ -137,7 +138,9 @@ static struct {
     unsigned wanted, repair, watch;
     bool ap_off_requested, ap_cycled, ap_restart, ap_link_repair;
     unsigned ap_attempts;
-    long long freeze_until, watch_until, bt_due, ap_due, ap_bad_since;
+    RootdPower power;
+    unsigned deferred, exhausted;
+    long long repair_until, watch_until, bt_due, ap_due, ap_bad_since;
 } radio;
 
 static void on_signal(int sig) {
@@ -236,6 +239,8 @@ static void radio_request(unsigned bit, bool on) {
     // A new switch command supersedes only that switch's automatic work.
     radio.repair &= ~bit;
     radio.watch &= ~bit;
+    radio.deferred &= ~bit;
+    radio.exhausted &= ~bit;
     if (on) radio.wanted |= bit;
     else radio.wanted &= ~bit;
     if (bit == WAKE_AP) {
@@ -248,6 +253,10 @@ static void radio_request(unsigned bit, bool on) {
     if (bit == WAKE_BT && !on) front_power = (FrontPowerGuard){0};
 }
 
+static bool auto_paused(void) {
+    return radio.power.paused || rootd_control_quiet();
+}
+
 static void observe_suspend(void) {
     // pm-suspend touches this marker BEFORE turning peripherals off. Freeze
     // the snapshot through the hooks, even if ConnMan reports false early.
@@ -257,32 +266,61 @@ static void observe_suspend(void) {
     static long long last_sleep;
     struct stat st;
     long long t = now_ms();
+    bool preparing = false;
     if (stat("/var/.last_failed_pm_suspend_devs", &st) == 0 &&
         (marker.tv_sec != st.st_mtim.tv_sec || marker.tv_nsec != st.st_mtim.tv_nsec)) {
         marker = st.st_mtim;
-        if (initialized) radio.freeze_until = t + 90000;
+        preparing = initialized;
     }
     // Only BOOTTIME counts time spent asleep. Neither a clock correction
     // nor waiting for a D-Bus reply should look like a wake.
     struct timespec boot;
     t = now_ms();
-    if (clock_gettime(CLOCK_BOOTTIME, &boot) || now_ms() - t > 50) return;
-    long long slept = (long long)boot.tv_sec * 1000 + boot.tv_nsec / 1000000 - t;
-    long long delta = slept - last_sleep;
-    last_sleep = slept;
-    if (!initialized) { initialized = true; return; }
-    if (delta < 500) return;
-    radio.freeze_until = 0;
-    radio.watch = radio.repair = radio.wanted;
+    long long delta = 0;
+    if (!clock_gettime(CLOCK_BOOTTIME, &boot) && now_ms() - t <= 50) {
+        long long slept = (long long)boot.tv_sec * 1000 + boot.tv_nsec / 1000000 - t;
+        if (initialized) delta = slept - last_sleep;
+        last_sleep = slept;
+        initialized = true;
+    }
+    if (delta >= 500) {
+        radio.deferred = radio.wanted;
+        logmsg("resume after %lld ms, waiting for panel state", delta);
+    }
+    enum PowerChange change = rootd_power_step(&radio.power, t, preparing, delta >= 500,
+                                               rootd_control_quiet());
+    if (change == POWER_SAME) return;
+    next_switch_check = 0;
+    if (change == POWER_PAUSE) {
+        rootd_reconnect_ready(false);
+        rootd_reconnect_cancel_block();
+        wifi_resume_window(false);
+        logmsg("automatic radio work paused");
+        return;
+    }
+    if (change == POWER_CONTINUE) {
+        // Re-evaluate the actual switches instead of replaying a stale
+        // recovery. Finish a pending off/on cycle only if still wanted.
+        radio.repair = radio.ap_restart ? radio.wanted & WAKE_AP : 0;
+        radio.watch = radio.exhausted = 0;
+        radio.repair_until = radio.ap_bad_since = 0;
+        radio.ap_attempts = 0;
+        last_bt_tick = 0;
+        logmsg("automatic radio work resumed");
+        return;
+    }
+    radio.watch = radio.repair = radio.deferred & radio.wanted;
+    radio.deferred = radio.exhausted = 0;
+    radio.repair_until = t + 90000;
     radio.watch_until = t + 30000;
-    wifi_resume_window((radio.wanted & WAKE_AP) != 0);
-    radio.bt_due = t + 2000;
-    radio.ap_due = t + 5000;
+    wifi_resume_window((radio.repair & WAKE_AP) != 0);
+    radio.bt_due = radio.power.wake_time + 2000;
+    radio.ap_due = radio.power.wake_time + 5000;
     radio.ap_bad_since = 0;
     radio.ap_cycled = radio.ap_restart = radio.ap_link_repair = false;
     radio.ap_attempts = 0;
-    logmsg("resume after %lld ms, restore bluetooth=%d hotspot=%d", delta,
-           !!(radio.wanted & WAKE_BT), !!(radio.wanted & WAKE_AP));
+    logmsg("resume: restore bluetooth=%d hotspot=%d",
+           !!(radio.repair & WAKE_BT), !!(radio.repair & WAKE_AP));
     if (!radio.repair) return;
     rootd_reconnect_ready(false);
     if (radio.repair & WAKE_AP) withdraw_hotspot();
@@ -1275,6 +1313,10 @@ static void resume_radios(void);
 // Keep toggles independent. ConnMan can also change the AP outside AllPlay.
 // Do not turn a previously disabled hotspot on just because a phone is nearby.
 static void sync_switches(void) {
+    if (auto_paused()) {
+        next_switch_check = now_ms() + 3000;
+        return;
+    }
     if (bt_state == BT_OFF) {
         // Keep paired phones available for management without powering a radio.
         if (adapter_live() != 1) select_adapter();
@@ -1300,10 +1342,11 @@ static void sync_switches(void) {
     // Retire the old handoff before publishing a different identity.
     if (hotspot.index && !hotspot_equal(&hotspot, &next)) withdraw_hotspot();
     observe_suspend();
+    if (auto_paused()) return;
     // The board can lose its virtual interface during a driver restart.
     // Reuse the bounded wake path, without adopting another application's AP.
     if (rootd_ap_owned() && (radio.wanted & WAKE_AP) && !radio.ap_off_requested &&
-        now_ms() >= radio.freeze_until && (actual_hotspot == 0 || radios.wifi == WIFI_NO_LINK))
+        !(radio.exhausted & WAKE_AP) && (actual_hotspot == 0 || radios.wifi == WIFI_NO_LINK))
         radio.repair |= WAKE_AP;
     resume_radios();
     if (radio.repair & WAKE_AP) {
@@ -1334,10 +1377,10 @@ static void sync_switches(void) {
     else if (!handoff_ready && now_ms() >= next_iap2_refresh) refresh_iap2_config();
     unsigned pending = pending_switches();
     publish_switches(actual_bt, pending);
-    rootd_reconnect_ready(running && !pending && !radio.repair && usable && handoff_ready &&
+    rootd_reconnect_ready(running && !auto_paused() && !pending && !radio.repair && usable && handoff_ready &&
                           !rootd_discovery_active());
     // An incoming toggle may have paused attempts while we published.
-    if (rootd_control_pending()) rootd_reconnect_ready(false);
+    if (rootd_control_pending() || auto_paused()) rootd_reconnect_ready(false);
     next_switch_check = now_ms() + 3000;
 }
 
@@ -1429,10 +1472,13 @@ static void bt_tick(void) {
 #ifndef ALLPLAY_HOSTED
     front_bt_watch_store();
 #endif
-    if (radio.repair & WAKE_BT) return;
+    if (auto_paused() || (radio.repair & WAKE_BT)) return;
     if (bt_state == BT_OFF) return;
     long long t = now_ms();
-    if (t - last_bt_tick < (bt_state == BT_ADVERTISING ? 1000 : 5000)) return;
+    if (bt_state == BT_ADVERTISING && rootd_bluetooth_running()) radio.exhausted &= ~WAKE_BT;
+    long long interval = (radio.exhausted & WAKE_BT) ? 60000 :
+                         bt_state == BT_ADVERTISING ? 1000 : 5000;
+    if (t - last_bt_tick < interval) return;
     last_bt_tick = t;
     // Registration recovery is independent of directed phone reconnection.
     if (bt_state != BT_ADVERTISING || !rootd_bluetooth_running()) {
@@ -1475,7 +1521,7 @@ static bool front_power_wanted(void) {
     return running && (radio.wanted & WAKE_BT) && !front_guard.fallback &&
            required_adapter != ADAPTER_REAR && bt_state == BT_STARTING &&
            radios.hci == HCI_MISSING && !adapter.path[0] && !front_bt_marker_present() &&
-           now_ms() >= radio.freeze_until && !rootd_control_pending() &&
+           !auto_paused() && !rootd_control_pending() &&
            !rootd_discovery_active();
 }
 
@@ -1515,7 +1561,7 @@ static const char *front_radio_blocker(bool probe_only) {
     if (!(radio.wanted & WAKE_BT)) return "bluetooth-disabled";
     if (radio.repair & WAKE_BT) return "bluetooth-resuming";
     if (radio.repair & WAKE_AP) return "hotspot-resuming";
-    if (now_ms() < radio.freeze_until) return "suspend-freeze";
+    if (auto_paused()) return "standby";
     unsigned pending = rootd_control_pending();
     if (pending & WAKE_BT) return "bluetooth-request";
     if (pending & WAKE_AP) return "hotspot-request";
@@ -1661,6 +1707,7 @@ static void front_phone_verify(void) {
 }
 
 static void front_guard_tick(bool requested) {
+    if (auto_paused() && !front_handover.active) return;
     long long t = now_ms();
     if (bt_state == BT_STARTING) {
         if (front_handover.active) {
@@ -1924,7 +1971,7 @@ static int advertising_ready(void) {
 static void resume_bluetooth(long long t) {
     if (t < radio.bt_due || (rootd_control_pending() & WAKE_BT)) return;
     int ready = advertising_ready();
-    if (ready < 0 || (ready && !(radio.repair & WAKE_BT))) return;
+    if (auto_paused() || ready < 0 || (ready && !(radio.repair & WAKE_BT))) return;
     radio.repair |= WAKE_BT;
     rootd_reconnect_ready(false);
     radio.bt_due = t + 5000;
@@ -1941,7 +1988,7 @@ static void resume_bluetooth(long long t) {
             return;
         }
         rootd_adapter_services(bus, &adapter);
-        if (!running || (rootd_control_pending() & WAKE_BT)) return;
+        if (!running || auto_paused() || (rootd_control_pending() & WAKE_BT)) return;
         AdapterUuidResult result = publish_carplay_uuids();
         if (result == ADAPTER_UUID_BUSY) return;
         if (result != ADAPTER_UUID_OK || !enable_scan()) {
@@ -1979,7 +2026,8 @@ static int hotspot_link(void) {
 }
 
 static void restart_hotspot(bool link_repair) {
-    if (sap_enabled() != 1 || !running || (rootd_control_pending() & WAKE_AP)) return;
+    if (sap_enabled() != 1 || !running || auto_paused() || (rootd_control_pending() & WAKE_AP)) return;
+    if (!rootd_ap_cycle_allowed(radio.ap_attempts, radio.repair_until, now_ms())) return;
     logmsg("resume: hotspot enabled without usable link, restarting once");
     radio.repair |= WAKE_AP;
     radio.ap_cycled = radio.ap_restart = true;
@@ -2012,7 +2060,8 @@ static void resume_hotspot(long long t) {
     if (!radio.ap_bad_since) radio.ap_bad_since = t;
     if (t < radio.ap_due || !running || (rootd_control_pending() & WAKE_AP)) return;
     if (actual_hotspot == 0 || radio.ap_restart) {
-        if (sap_enabled() != actual_hotspot || (rootd_control_pending() & WAKE_AP)) return;
+        if (sap_enabled() != actual_hotspot || auto_paused() || (rootd_control_pending() & WAKE_AP)) return;
+        if (!rootd_ap_retry_allowed(radio.ap_attempts, radio.repair_until, now_ms())) return;
         // A slow TCU can outlive the initial watch. Renew for each actual
         // wake retry, never for a standalone modem repair or a manual toggle.
         if (!radio.ap_link_repair && !rootd_ap_owned()) wifi_resume_window(true);
@@ -2029,7 +2078,7 @@ static void resume_hotspot(long long t) {
         // Normal SapEnabled delay is up to 13 s. Back off if the modem
         // is still starting, without holding up the other switch.
         radio.ap_due = now_ms() + (16000LL << radio.ap_attempts);
-        if (radio.ap_attempts < 2) ++radio.ap_attempts;
+        ++radio.ap_attempts;
         radio.ap_bad_since = 0;
     } else if (!radio.ap_cycled && t - radio.ap_bad_since >= 15000 &&
                rootd_iap2_receiver_state() < RX_CONNECTING) {
@@ -2041,15 +2090,28 @@ static void resume_hotspot(long long t) {
 
 static void resume_radios(void) {
     long long t = now_ms();
+    if (auto_paused()) return;
     if (t >= radio.watch_until) radio.watch = 0;
+    if (!radio.repair && !radio.watch) radio.repair_until = 0;
+    if (radio.repair && !radio.repair_until) radio.repair_until = t + 90000;
+    if (rootd_repair_expired(radio.repair_until, t)) {
+        logmsg("radio restore deadline reached, giving up automatic repair mask=%u", radio.repair);
+        radio.exhausted |= radio.repair;
+        if (radio.repair & WAKE_BT) last_bt_tick = t;
+        radio.watch = radio.repair = 0;
+        radio.ap_restart = radio.ap_link_repair = false;
+        radio.repair_until = 0;
+        radio.ap_attempts = 0;
+    }
     unsigned check = radio.repair | radio.watch;
     if (check & WAKE_BT) resume_bluetooth(t);
-    if (running && (check & WAKE_AP)) resume_hotspot(now_ms());
+    if (running && !auto_paused() && (check & WAKE_AP)) resume_hotspot(now_ms());
     if (!(check & WAKE_AP)) wifi_resume_window(false);
     if (actual_hotspot == 0) radio.ap_off_requested = false;
     // Outside a resume, follow native hotspot changes as before. Never
     // adopt a transient off from a suspend hook or a failed D-Bus read.
-    if (!(check & WAKE_AP) && t >= radio.freeze_until && !radio.ap_off_requested) {
+    if (!(check & WAKE_AP) && !auto_paused() && !radio.ap_off_requested) {
+        if (radios.wifi == WIFI_READY) radio.exhausted &= ~WAKE_AP;
         if (actual_hotspot == 1) radio.wanted |= WAKE_AP;
         if (actual_hotspot == 0) radio.wanted &= ~WAKE_AP;
 #ifndef ALLPLAY_HOSTED
@@ -2058,7 +2120,7 @@ static void resume_radios(void) {
         // negative report and re-check intent after the modem call.
         if (radios.wifi == WIFI_READY) radio.ap_cycled = false;
         if (actual_bt == 1 && actual_hotspot == 1 && radios.wifi == WIFI_NO_LINK &&
-            !radio.ap_cycled && t >= radio.ap_due && !radio.repair && !rootd_ap_owned() &&
+            !radio.ap_cycled && !(radio.exhausted & WAKE_AP) && t >= radio.ap_due && !radio.repair && !rootd_ap_owned() &&
             rootd_wifi_tcu() == 1 && !front_radio_blocker(false)) {
             radio.ap_due = t + 15000;
             if (tcu_beaconing() == 0 && !front_radio_blocker(false)) restart_hotspot(true);
@@ -2862,7 +2924,7 @@ static int serve(void) {
             sync_switches();
             refresh = true;
         }
-        if (refresh && running) {
+        if (refresh && running && (!auto_paused() || rootd_control_phone_pending())) {
             DeviceCommand cmd;
             bool action = rootd_control_device(&cmd);
             rootd_phones_sync(ensure_bus() ? bus : NULL, DEVICES_PATH, viewer_group,
@@ -2875,7 +2937,7 @@ static int serve(void) {
         // No USB or diagnostic work in the pairing or controller startup paths.
         // The monitor reads a locked /run snapshot independently of the daemon.
         if (running && now_ms() >= next_bluetooth_log && !rootd_discovery_active() &&
-            !rootd_control_pending() && !radio.repair && now_ms() >= radio.freeze_until) {
+            !rootd_control_pending() && !radio.repair && !auto_paused()) {
             bool advertising = bt_state == BT_ADVERTISING && actual_bt == 1;
             if (!rootd_bluetooth_log(&bluetooth_log_fd, BLUETOOTH_SNAPSHOT_PATH, bus,
                                       &adapter, advertising, &front_guard))

@@ -25,7 +25,8 @@ def receiver(binaries, err, output=sp.DEVNULL, *, native_tags=False):
     return sp.Popen(
         [binaries / "test-receiver-touch"], stdin=sp.PIPE, stdout=output, stderr=err,
         env=dict(os.environ, ALLPLAY_RENDER="software", ALLPLAY_MIC="off",
-                 ALLPLAY_RAW_TIMING=tags, ALLPLAY_RAW_DECODER=tags, ALLPLAY_RAW_CODEC=tags),
+                 ALLPLAY_RAW_TIMING=tags, ALLPLAY_RAW_DECODER=tags, ALLPLAY_RAW_CODEC=tags,
+                 ALLPLAY_IDLE_PULSE=tags),
     )
 
 
@@ -129,6 +130,9 @@ def exercise_view_areas(binaries, sample, logs, *, ack_only):
         status = 1920 | (1 << 31) | (1 << 17)
         if ack_only:
             assert frame() == status
+            # Connect after the receiver has reclaimed its idle pixels.
+            # The first video frame must still be complete and interactive.
+            assert rx.stdout.read(4) == bytes(4)
 
         with phone.open("wb") as out, sp.Popen(
             [binaries / "fake_phone", "--port", port, "--h264", sample, f"--test-view-{mode}",

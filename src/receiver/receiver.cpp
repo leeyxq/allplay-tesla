@@ -7,6 +7,7 @@
 #include "adapter_address.h"
 #include "app_icon.h"
 #include "receiver_status.h"
+#include "idle_frame.h"
 #include "mfi_channel.h"
 #include "../rootd/rootd_iap2.h"
 #include "vehicle_inputs.h"
@@ -404,6 +405,7 @@ struct Pump {
     allplay::VideoPacing pacer{};
     allplay::VideoMetrics metrics{};
     const bool nativeTags = pipeFlagEnabled("ALLPLAY_RAW_TIMING");
+    const bool idlePulse = nativeTags && pipeFlagEnabled("ALLPLAY_IDLE_PULSE");
     // Older supervisors validate all 16 low bits as the frame width.
     const bool decoderTags = nativeTags && pipeFlagEnabled("ALLPLAY_RAW_DECODER");
     const bool codecTags = decoderTags && pipeFlagEnabled("ALLPLAY_RAW_CODEC");
@@ -475,7 +477,9 @@ struct Pump {
         // Simulate the same failed frame as a VA readback error on loopback.
         if (action == "test-fallback") { video.requestSoftware(video.snapshot().source); return; }
 #endif
-        if (action == "timing") {
+        if (action == "redraw") {
+            ++layout; // The replacement viewer has no cached status pixmap.
+        } else if (action == "timing") {
             rawTiming = nativeTags && a == 1 && b == 0;
         } else if (action == "vblank") {
             if (pacing && a >= 0 && b >= 0 && b < 1000000)
@@ -518,6 +522,7 @@ struct Pump {
             const bool connecting = !connected && rx.connecting();
             status.update(connected, connecting);
             status.inputs(inputs.ready());
+            status.standby(!connected && !connecting && inputs.quietDisplay());
             auto pic = video.snapshot();
             if (active && !connected) {
                 std::fprintf(stderr, "video decoded=%llu written=%llu mean_decode_to_submit_us=%lld\n",
@@ -550,7 +555,14 @@ struct Pump {
                     wake = pacer.schedule(pic.number, micros(pic.decoded), pic.frame->pts,
                                           micros(Clock::now()), touch.pressed(), redraw);
                 }
-                if (!wake && (fresh || redraw || Clock::now() >= refresh)) {
+                if (idlePulse && page == Page::Waiting && !redraw && Clock::now() >= refresh) {
+                    if (canvas.bytes.size() > 4)
+                        carplay_discard_pixels(canvas.bytes.data(), canvas.bytes.size());
+                    canvas.bytes.assign(4, CARPLAY_IDLE_PULSE);
+                    canvas.offset = 0;
+                    measure = false;
+                    refresh = Clock::now() + 2s;
+                } else if (!wake && (fresh || redraw || Clock::now() >= refresh)) {
                     if (page == Page::Video && (rendered != page || renderedSplit != split)) {
                         const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
                             Clock::now() - areas.lastRequest).count();
@@ -612,7 +624,8 @@ struct Pump {
                             {1, short(canvas.offset < canvas.bytes.size() ? POLLOUT : 0), 0}};
             // A frame deadline only shortens the existing poll. HID always
             // wakes it, and a new decode replaces the pending picture.
-            int64_t wait = wake ? std::max<int64_t>(0, wake - micros(Clock::now())) : 50000;
+            const int64_t pollUs = idlePulse && page == Page::Waiting ? 150000 : 50000;
+            int64_t wait = wake ? std::max<int64_t>(0, wake - micros(Clock::now())) : pollUs;
             const timespec timeout{0, long(wait * 1000)};
             if (ppoll(fds, 3, &timeout, nullptr) < 0) {
                 if (errno == EINTR) continue;

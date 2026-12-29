@@ -33,6 +33,8 @@ static int va_block = -1, sim_share = -1;
 enum { COMMAND_SECONDS = 6 };
 static pid_t current;
 static time_t last_heartbeat;
+static bool receiver_idle;
+static atomic_llong quiet_until;
 static int input_ready;
 static InputPeersTick input_tick;
 static time_t seconds_now(void);
@@ -96,11 +98,33 @@ int rootd_control_receiver_accept(int listener, struct ucred *peer) {
     return accept_program(listener, receiver_path, peer);
 }
 
+static void notify(int fd);
+
+bool rootd_control_quiet(void) {
+    return seconds_now() < atomic_load(&quiet_until);
+}
+
+static void set_quiet(bool quiet) {
+    time_t t = seconds_now();
+    long long old = atomic_exchange(&quiet_until, quiet ? t + 6 : 0);
+    if ((old > t) != quiet) {
+        if (quiet) rootd_reconnect_ready(false);
+        notify(wake);
+    }
+}
+
 static void heartbeat(const char *line, pid_t pid, bool *confirmed) {
     if (pid <= 0) return;
+    if (!strcmp(line, "rx display quiet") || !strcmp(line, "rx display awake")) {
+        if (current == pid && seconds_now() - last_heartbeat < 6 && is_program(pid, receiver_path))
+            set_quiet(!strcmp(line, "rx display quiet") && input_ready == 1 &&
+                      receiver_idle);
+        return;
+    }
     if (!strcmp(line, "rx stopped")) {
         // The sender may already have exited. Never clear a newer receiver.
         if (current == pid) {
+            set_quiet(false);
             current = 0;
             input_ready = -1;
             rootd_iap2_receiver(RX_STOPPED);
@@ -112,6 +136,7 @@ static void heartbeat(const char *line, pid_t pid, bool *confirmed) {
         if (current != pid || seconds_now() - last_heartbeat >= 6 ||
             !is_program(pid, receiver_path)) return;
         int value = !strcmp(line, "rx inputs ready");
+        if (!value) set_quiet(false);
         *confirmed = value;
         if (input_ready != value) {
             input_ready = value;
@@ -125,6 +150,8 @@ static void heartbeat(const char *line, pid_t pid, bool *confirmed) {
                 !strcmp(line, "rx idle") ? RX_IDLE : RX_STOPPED;
     if (state == RX_STOPPED) return;
     if (!is_program(pid, receiver_path) || atomic_load(&stopping)) return;
+    receiver_idle = state == RX_IDLE;
+    if (current != pid || state != RX_IDLE) set_quiet(false);
     if (current != pid) input_ready = -1;
     current = pid;
     last_heartbeat = seconds_now();
@@ -308,6 +335,8 @@ int rootd_control_start(int fd, uid_t uid, const char *path, const char *view, I
     current = 0;
     input_ready = -1;
     last_heartbeat = 0;
+    receiver_idle = false;
+    atomic_store(&quiet_until, 0);
     input_tick = tick;
     atomic_store(&stopping, false);
     receiver_path = strdup(path);
@@ -377,6 +406,7 @@ void rootd_control_stop(void) {
     atomic_store(&stopping, true);
     notify(cancel);
     pthread_join(reader, NULL);
+    atomic_store(&quiet_until, 0);
     rootd_iap2_receiver(RX_STOPPED);
     close(cancel);
     close(wake);

@@ -3,6 +3,7 @@
 #include "expand_trace.h"
 #include "driver_alerts.h"
 #include "qtcar_fcw.h"
+#include "qtcar_display.h"
 #include <cstdio>
 #include <cstdlib>
 #include <map>
@@ -10,6 +11,12 @@
 
 namespace {
 using namespace allplay;
+static_assert(qtcar_display::quietDisplay(0) && qtcar_display::quietDisplay(5) &&
+              qtcar_display::quietDisplay(6) && qtcar_display::quietDisplay(7) &&
+              qtcar_display::quietDisplay(10));
+static_assert(!qtcar_display::quietDisplay(-1) && !qtcar_display::quietDisplay(2) &&
+              !qtcar_display::quietDisplay(3) && !qtcar_display::quietDisplay(4) &&
+              !qtcar_display::quietDisplay(8));
 
 #define CHECK(test) do { if (!(test)) { \
     std::fprintf(stderr, "layout test failed at line %d: %s\n", __LINE__, #test); \

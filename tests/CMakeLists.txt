@@ -22,6 +22,8 @@ allplay_test(update-prompt test_update_prompt.cpp)
 add_test(NAME install-identity COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/test_install_identity.py"
     "${CMAKE_COMMAND}")
 allplay_test(view-stats test_view_stats.c)
+allplay_test(restart-window test_restart_window.c)
+allplay_test(idle-frame test_idle_frame.c)
 allplay_test(receiver-status test_receiver_status.cpp)
 allplay_test(log-limit test_log_limit.c)
 allplay_test(adapter-address test_adapter_address.cpp
@@ -189,6 +191,7 @@ target_link_libraries(test-mfi-channel PRIVATE rootd-devices allplay_core Thread
 allplay_test(rootd-iap2 test_rootd_iap2.cpp)
 target_link_libraries(test-rootd-iap2 PRIVATE rootd-iap2)
 allplay_test(rootd-control test_rootd_control.c "${rootd}/rootd_control.c")
+allplay_test(rootd-power test_rootd_power.c)
 target_link_libraries(test-rootd-control PRIVATE rootd-devices Threads::Threads)
 allplay_test(rootd-devices test_rootd_devices.c)
 target_link_libraries(test-rootd-devices PRIVATE rootd-devices)
@@ -237,6 +240,9 @@ target_link_libraries(test-native-video PRIVATE native_video)
 add_executable(test-receiver-touch "${platform}/posix/net_loopback.cpp"
     "${receiver}/receiver.cpp" "${receiver}/microphone.cpp")
 target_compile_definitions(test-receiver-touch PRIVATE ALLPLAY_RECEIVER_TOUCH_TEST)
+add_test(NAME idle-pulse COMMAND python3 -B "${CMAKE_CURRENT_SOURCE_DIR}/test_idle_pulse.py"
+    "$<TARGET_FILE:test-receiver-touch>")
+set_tests_properties(idle-pulse PROPERTIES TIMEOUT 18)
 target_link_libraries(test-receiver-touch PRIVATE app_icon allplay_audio vehicle_inputs native_video
     PkgConfig::CAIRO PkgConfig::PLAYBACK)
 

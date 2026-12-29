@@ -19,6 +19,8 @@ class ReceiverStatus {
     Clock::time_point next{};
     Clock::time_point nextInputs{};
     bool inputReady = false;
+    bool quiet = false;
+    Clock::time_point nextQuiet{};
 
     void send(std::string_view message) {
         if (!destination.sun_path[0]) return;
@@ -53,6 +55,13 @@ public:
         previous = message;
         next = now + std::chrono::seconds(2);
         send(message);
+    }
+    // Optional independent hint: never renew the receiver lease with it.
+    void standby(bool value, Clock::time_point now = Clock::now()) {
+        if (value == quiet && (!value || now < nextQuiet)) return;
+        quiet = value;
+        nextQuiet = now + std::chrono::seconds(2);
+        send(value ? "rx display quiet" : "rx display awake");
     }
     void inputs(bool ready, Clock::time_point now = Clock::now()) {
         if (ready == inputReady && now < nextInputs) return;

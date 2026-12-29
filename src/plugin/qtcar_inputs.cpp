@@ -1,4 +1,5 @@
 #include "qtcar_inputs.h"
+#include "qtcar_display.h"
 #include "vehicle_sample.h"
 #include <QtCore/QDateTime>
 #include <QtCore/QObject>
@@ -108,9 +109,14 @@ class QtCarInputs final : public QObject {
             if (session != host.session()) vehicleTrace = {};
             if (!gps || session != host.session()) gpsTrace = {};
             GpsSampleInfo info;
-            const auto state = sampleVehicle(model, gps, QDateTime::currentMSecsSinceEpoch(),
+            auto state = sampleVehicle(model, gps, QDateTime::currentMSecsSinceEpoch(),
                                              host.requestedStatus(), gps ? &info : nullptr,
                                              active);
+            if (!active) {
+                const auto panel = readQtCarValue(qtcar_display::display);
+                state.quietDisplay = panel.type() == QVariant::Int &&
+                                     qtcar_display::quietDisplay(panel.toInt());
+            }
             const bool sent = host.publish(state);
             if (active) vehicleTrace.record(state, motion);
             if (gps) gpsTrace.record(info, state.fix.valid, sent);

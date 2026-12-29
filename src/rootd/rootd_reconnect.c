@@ -150,6 +150,8 @@ static void failed(void) {
 // A successful ConnectProfile normally returns *after* Profile1.NewConnection.
 // Never wait for a synchronous reply on the thread serving that callback.
 static void request(const char *path) {
+    // The display can enter standby while we enumerate paired devices.
+    if (!atomic_load(&enabled)) { wait_ms(2000); return; }
     bool dial = path != NULL;
     DBusMessage *m = dbus_message_new_method_call(state.adapter.owner, dial ? path : "/",
             dial ? DEVICE : OBJECTS, dial ? "ConnectProfile" : "GetManagedObjects");

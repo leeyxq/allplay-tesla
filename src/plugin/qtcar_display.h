@@ -10,6 +10,12 @@ constexpr char intro[] = "GUI_introVideoPlaying";
 constexpr char splash[] = "GUI_splashVideoActivelyPlaying";
 constexpr const char *watched[] = {display, ready, intro, splash};
 
+// Use only explicit native states. A hidden app, an intro animation or a
+// missing property does not say whether the driver has left.
+constexpr bool quietDisplay(int value) {
+    return value == 0 || value == 5 || value == 6 || value == 7 || value == 10;
+}
+
 // 200.11 DisplayStateManager. A powered panel can still be displaying
 // the lock screen, sentry or charging UI. Dimming is not a new entry.
 template<class Read> ScreenState state(Read read) {
