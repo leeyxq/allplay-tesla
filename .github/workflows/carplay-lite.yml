@@ -1,0 +1,51 @@
+name: Build and release AllPlay Lite
+on:
+  push:
+    tags: ['carplay-lite-v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Verify Qt 4.8.7 headers
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 4 -o qt4.deb 'https://archive.debian.org/debian/pool/main/q/qt4-x11/libqt4-dev_4.8.7+dfsg-18+deb10u1_amd64.deb'
+          echo '8025072635c02e53c828cae95be31603fe154bc4734e11fb54f7a5dcba88b9e2  qt4.deb' | sha256sum -c -
+          dpkg-deb -x qt4.deb qt4
+      - name: Build Release and run tests
+        run: |
+          python3 -B tests/test_qt_snapshot.py
+          QT4_INCLUDE="$RUNNER_TEMP/qt4/usr/include/qt4" ./scripts/build.sh --docker --test --build-dir release
+      - name: Package without device identity
+        run: |
+          mkdir dist
+          docker run --rm --platform linux/amd64 --network none \
+            -v "$PWD:/src:ro" -v "$PWD/build/release:/build" -v "$PWD/dist:/dist" \
+            --user "$(id -u):$(id -g)" -e ALLPLAY_SKIP_IDENTITY=1 local/allplay-tesla:native \
+            cmake --install /build --prefix /dist/allplay-tesla
+          cp LICENSE third_party/AllPlay/THIRD_PARTY_NOTICES*.md dist/allplay-tesla/
+          cd dist
+          test -s allplay-tesla/apps/AllPlayView/libAllPlayView.so
+          test -x allplay-tesla/bin/carplay-allplay
+          if find allplay-tesla \( -type l -o -name '*.pk8' -o -name '*.p7b' -o -name '*.pem' -o -name '*.key' -o -name phone-state -o -name wired-pair \) -print | grep .; then
+            exit 1
+          fi
+          archive=allplay-tesla-lite-amd64-CN-2026.26.200.11.tar.gz
+          tar --owner=0 --group=0 -czf "$archive" allplay-tesla
+          tar -tzf "$archive"
+          sha256sum "$archive" > "$archive.sha256"
+      - name: Publish tagged build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag \
+            --title "AllPlay Lite ${GITHUB_REF_NAME#carplay-lite-} · CN 2026.26.200.11" \
+            --notes-file .github/carplay-lite-notes.md dist/*.tar.gz dist/*.sha256
