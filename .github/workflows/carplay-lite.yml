@@ -46,6 +46,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" --verify-tag \
+          flags=()
+          if [[ "${GITHUB_REF_NAME#carplay-lite-v}" == *-* ]]; then
+            flags+=(--prerelease --latest=false)
+          fi
+          gh release create "$GITHUB_REF_NAME" --verify-tag "${flags[@]}" \
             --title "AllPlay Lite ${GITHUB_REF_NAME#carplay-lite-} · CN 2026.26.200.11" \
             --notes-file .github/carplay-lite-notes.md dist/*.tar.gz dist/*.sha256
