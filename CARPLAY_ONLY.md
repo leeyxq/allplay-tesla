@@ -48,3 +48,9 @@ python3 -B check_carplay_host.py /path/to/local/qt-libraries
 在 AllPlay 源码目录用普通账号运行 `./scripts/build-carplay-only.sh`。脚本使用本机 Docker 的离线镜像 `local/allplay-tesla:native` 和 `build/deps/usr/include/qt4` 头文件，可分别用 BUILD_IMAGE 和 QT4_INCLUDE 指定。需要 Python 3.9+。构建、测试和输出均与历史包分开，结果在 `dist/carplay-only/`。
 
 原生 CMake 构建使用 `-DALLPLAY_CARPLAY_ONLY=ON`，并选择 `-DALLPLAY_QTCAR_PROFILE=default` 或 `-DALLPLAY_QTCAR_PROFILE=2026.2.11`。每套配置使用独立的空构建目录和安装目录。该模式会拒绝与 full 配置混用。原本的默认构建流程仍保留，未启用此选项的旧包不具备上述隔离特性。
+
+## 媒体进程
+
+默认继续使用五程序包。原生显示管理器和宿主选择的 AllPlay 后台托管模式共享媒体恢复逻辑，同一安装目录只运行一套。画面冻结时会先检查接收器是否仍在响应，优先恢复显示。兼容管理器支持在启动时设置 `ALLPLAY_LEGACY_RELAY=1` 回到原有中继路径。此包不替换宿主的系统服务配置。
+
+本分支保留根目录的许可文件与第三方 AllPlay 声明。上游 AllPlay Tesla 的 MIT 声明见 `third_party/AllPlayTesla/LICENSE`。

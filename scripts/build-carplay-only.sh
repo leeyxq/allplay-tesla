@@ -19,7 +19,7 @@ gid=$(id -g)
 [[ $uid != 0 ]] || { echo 'Run the build as a regular user.' >&2; exit 1; }
 printf 'root:x:0:0:root:/root:/bin/false\ncarplay:x:%s:%s:Test:/tmp:/bin/false\n' "$uid" "$gid" > "$work/test-users"
 inputs=()
-for item in CMakeLists.txt CARPLAY_ONLY.md LICENSE assets cmake core host platform src tests third_party/AllPlay tools; do
+for item in CMakeLists.txt CARPLAY_ONLY.md LICENSE assets cmake core host platform src tests third_party/AllPlay third_party/AllPlayTesla tools; do
     inputs+=(-v "$PWD/$item:/src/$item:ro")
 done
 "$docker_bin" run --rm --pull=never --network none --platform linux/amd64 \

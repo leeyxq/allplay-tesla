@@ -9,7 +9,7 @@ payload = (
     'bin/allplay-rootd', 'bin/allplay-usb', 'bin/carplay-allplay', 'bin/carplay-supervisor',
     'bin/carplay-view', 'apps/AllPlayView/app.conf', 'apps/AllPlayView/allplay.png',
     'apps/AllPlayView/libAllPlayView.so', 'compatibility/qtcar.layout',
-    'compatibility/qtcar.buildids', 'CARPLAY_ONLY.md', 'LICENSE',
+    'compatibility/qtcar.buildids', 'CARPLAY_ONLY.md', 'LICENSE', 'third_party/AllPlayTesla/LICENSE',
 )
 licenses = ('LICENSE', 'REVISION', 'THIRD_PARTY_NOTICES.md', 'THIRD_PARTY_NOTICES.zh-CN.md')
 

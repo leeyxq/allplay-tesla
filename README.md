@@ -223,8 +223,14 @@ Qt 头文件也要换成与该固件一致的版本。如果不是 4.8.7，编�
 
 修改车机软件可能影响车辆功能和保修，风险由使用者自行承担。请在停车时完成安装和设置，驾驶时专心开车。
 
+## 媒体恢复与兼容性
+
+原生显示进程可以单独重连。画面心跳中断且接收器仍响应时，程序先替换显示进程，保留接收器中的手机连接和音频解码状态。接收器也失去响应或新窗口持续无法显示时，才需要重启整组媒体进程。完整恢复仍可能打断播放。
+
+兼容版保留原有五个程序、Qt 插件入口和按需 USB 诊断。双 Wi-Fi 共存和音乐缓冲沿用本分支的实现。默认保留 CarPlay 主屏幕的车厂入口。切换显示管理方式、回退和验证步骤见 [开发文档](DEVELOPMENT.md#媒体进程与回退)。
+
 ## 致谢与许可
 
 基于 [AllPlay](https://github.com/UnmetDecade/AllPlay)，它的协议实现参照了 [DiPlay](https://github.com/shihabal3amri/DiPlay) 和 xcertplay。完整的来源和第三方声明见 [third_party/AllPlay](third_party/AllPlay/THIRD_PARTY_NOTICES.zh-CN.md)。
 
-本项目以 [GPL-3.0](LICENSE) 许可发布。
+本分支保留 [GPL-3.0](LICENSE) 许可。同步的 AllPlay Tesla 上游原创代码另附 [MIT 声明](third_party/AllPlayTesla/LICENSE)。

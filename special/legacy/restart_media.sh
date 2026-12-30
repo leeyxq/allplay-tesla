@@ -218,7 +218,7 @@ done
 nohup /sbin/chpst -u "$user" /usr/bin/env -i PATH=/bin:/sbin:/usr/bin:/usr/sbin \
     HOME=/home/tesla DISPLAY=:0.0 TMPDIR=/tmp PIPEWIRE_RUNTIME_DIR="$PIPEWIRE_RUNTIME_DIR" \
     PIPEWIRE_CONFIG_NAME="$PIPEWIRE_CONFIG_NAME" ALLPLAY_MIC="${ALLPLAY_MIC-on}" \
-    ALLPLAY_PACING="${ALLPLAY_PACING-on}" \
+    ALLPLAY_PACING="${ALLPLAY_PACING-on}" ALLPLAY_LEGACY_RELAY="${ALLPLAY_LEGACY_RELAY-0}" \
     ./carplay-supervisor --allplay --qtcar-native \
     </dev/null >"$base/workers" 2>>"$base/supervisor.log" &
 supervisor=$!
