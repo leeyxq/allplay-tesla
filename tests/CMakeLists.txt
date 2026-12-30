@@ -101,6 +101,8 @@ foreach(name IN ITEMS video_pacing screen_timing)
     allplay_test(${name} test_${name}.cpp)
 endforeach()
 
+allplay_test(music-buffer test_music_buffer.cpp)
+target_include_directories(test-music-buffer PRIVATE "${PROJECT_SOURCE_DIR}/core/projection/carplay")
 allplay_test(audio-route test_audio_route.cpp)
 target_link_libraries(test-audio-route PRIVATE allplay_audio)
 foreach(name IN ITEMS event-controls location route-guidance iap_tunnel tunnel_link

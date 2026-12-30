@@ -15,6 +15,7 @@
 #pragma once
 
 #include "airplay/audio_uplink.h"
+#include "airplay/music_jitter.h"
 #include "port/media.h"
 #include "port/udp.h"
 
@@ -66,6 +67,10 @@ public:
 
 private:
     void run();
+    void drain();
+    bool music_ = false;
+    uint64_t skipped_ = 0, late_ = 0, reordered_ = 0;
+    MusicJitter jitter_;
 
     /// RTP reordering: buffer a few packets by sequence number and emit them in order (AAC/Opus decoding is sensitive to reordering).
     void deliver(const uint8_t* payload, size_t len, uint32_t sample, uint16_t seq);

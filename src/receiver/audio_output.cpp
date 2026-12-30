@@ -1,5 +1,6 @@
 #include "audio_output.h"
 #include "media_route.h"
+#include "music_buffer.h"
 
 #include <alsa/asoundlib.h>
 #include <opus/opus.h>
@@ -107,15 +108,19 @@ public:
             if (rc == -EINTR) continue;
             if (rc != -EPIPE || snd_pcm_prepare(handle) < 0) return int(rc);
             ++underruns;
+            // Retry immediately, even with a single packet. Only the tail
+            // after the last successful prepare can count toward recovery.
+            resumedSamples = block.size() - offset;
         }
         return int(offset / channels);
     }
     unsigned underruns = 0;
+    size_t resumedSamples = 0;
 };
 
 class Player {
     const Outputs& outputs;
-    const bool alternate;
+    const bool alternate, media;
     std::deque<Block> queue;
     size_t queued = 0;
     std::mutex mutex;
@@ -123,7 +128,8 @@ class Player {
     std::atomic<bool> stopping{false};
     std::thread worker;
     uint64_t dropped = 0;
-    bool music = false;
+    bool music = false, buffered = false;
+    uint64_t concealed = 0;
 
     void run() {
         const Sink* sink = alternate && !outputs.prompt.name.empty() ? &outputs.prompt : &outputs.media;
@@ -131,6 +137,23 @@ class Player {
         uint64_t written = 0;
         int peak = 0;
         auto report = Clock::time_point{};
+        music_buffer::Reserve reserve;
+        auto refill = [&] {
+            const auto begin = Clock::now();
+            reserve.update(begin, true);
+            std::unique_lock<std::mutex> lock(mutex);
+            const size_t available = queued + pcm.resumedSamples;
+            if (!reserve.ready(available)) {
+                ready.wait_until(lock, begin + music_buffer::Reserve::maxWait, [&] {
+                    return stopping.load() || reserve.ready(queued + pcm.resumedSamples);
+                });
+            }
+            lock.unlock();
+            const auto wait = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-begin);
+            std::fprintf(stderr, "music underrun count=%u available_ms=%zu target_ms=%u wait_ms=%lld\n",
+                         pcm.underruns, available / music_buffer::Reserve::samplesPerMs,
+                         reserve.targetMs, (long long)wait.count());
+        };
         bool prebuffer = true;
         while (!stopping.load()) {
             Block block;
@@ -187,13 +210,24 @@ class Player {
                 continue;
             }
             written += n;
-            if (previousUnderruns != pcm.underruns) prebuffer = true;
+            if (previousUnderruns != pcm.underruns) {
+                if (buffered) refill();
+                else prebuffer = true;
+            } else if (buffered) reserve.update(Clock::now(), false);
             for (int i = 0; i < n * sink->channels; ++i)
                 peak = std::max(peak, std::abs(int(block[i])));
             if (n && Clock::now() >= report) {
                 std::fprintf(stderr, "playback device=%s frames_written=%llu underruns=%u stream=%s peak=%d\n",
                              sink->name.c_str(), (unsigned long long)written, pcm.underruns,
                              alternate ? "alternate" : (music ? "aac" : "voice/pcm"), peak);
+                if (buffered) {
+                    std::unique_lock<std::mutex> lock(mutex);
+                    const auto depth = queued / music_buffer::Reserve::samplesPerMs;
+                    const auto filled = concealed, lost = dropped;
+                    lock.unlock();
+                    std::fprintf(stderr, "music queued_ms=%zu target_ms=%u concealed_packets=%llu dropped_frames=%llu\n",
+                                 depth, reserve.targetMs, (unsigned long long)filled, (unsigned long long)lost);
+                }
                 peak = 0;
                 report = Clock::now() + 10s;
             }
@@ -203,19 +237,28 @@ class Player {
                      sink->name.c_str(), (unsigned long long)written, (unsigned long long)dropped, pcm.underruns);
     }
 public:
-    Player(const Outputs& devices, bool prompt) : outputs(devices), alternate(prompt) {}
+    Player(const Outputs& devices, core::IAudioOutput::Role role)
+        : outputs(devices), alternate(role == core::IAudioOutput::Role::Alternate),
+          media(role == core::IAudioOutput::Role::Media) {}
     ~Player() { stop(); }
-    void start(bool aac) {
+    bool usesReserve() const { return buffered; }
+    unsigned queuedMediaMs() {
+        std::lock_guard<std::mutex> lock(mutex);
+        return unsigned(queued / music_buffer::Reserve::samplesPerMs);
+    }
+    void start(bool aac, int channels) {
         if (outputs.media.name.empty()) return;
         music = aac;
+        buffered = media && aac && channels == 2;
         stopping = false;
         worker = std::thread([this] { run(); });
     }
-    void enqueue(Block block) {
+    void enqueue(Block block, unsigned filled) {
         if (block.empty() || !worker.joinable()) return;
         // Two AAC bursts fit even if the playback thread is descheduled.
         const size_t limit = rate * queueChannels * (music ? 900 : 250) / 1000;
         std::lock_guard<std::mutex> lock(mutex);
+        concealed += filled;
         while (!queue.empty() && queued + block.size() > limit) {
             dropped += queue.front().size() / queueChannels;
             queued -= queue.front().size();
@@ -234,7 +277,7 @@ public:
         ready.notify_one();
         worker.join();
         queue.clear();
-        queued = dropped = 0;
+        queued = dropped = concealed = 0;
     }
 };
 
@@ -252,6 +295,7 @@ class Audio final : public core::IAudioOutput {
     SwrContext* converter = nullptr;
     AVSampleFormat format = AV_SAMPLE_FMT_NONE;
     uint64_t packets = 0, frames = 0, samples = 0;
+    music_buffer::Gap gap;
     bool configured = false, reportedError = false;
 
     bool openAac() {
@@ -275,7 +319,7 @@ class Audio final : public core::IAudioOutput {
         reportedError = true;
     }
 
-    void submit(const uint8_t** input, int count, AVSampleFormat fmt) {
+    void submit(const uint8_t** input, int count, AVSampleFormat fmt, uint32_t sample = 0) {
         ++frames;
         samples += count;
         if (outputs.media.name.empty()) return;
@@ -300,13 +344,15 @@ class Audio final : public core::IAudioOutput {
         const int n = swr_convert(converter, &dest, capacity, input, count);
         if (n < 0) { error("sample conversion failed"); return; }
         block.resize(size_t(n) * queueChannels);
-        player.enqueue(std::move(block));
+        unsigned filled = player.usesReserve() ? gap.fill(block, sample, count, inputRate) : 0;
+        player.enqueue(std::move(block), filled);
     }
 
 public:
     explicit Audio(const Outputs& devices, Role role = Role::Main)
-        : outputs(devices), player(outputs, role == Role::Alternate) {}
+        : outputs(devices), player(outputs, role) {}
     ~Audio() override { reset(); }
+    unsigned queuedMediaMs() override { return player.queuedMediaMs(); }
     std::unique_ptr<core::IAudioOutput> makeStream(Role role) override {
         return std::make_unique<Audio>(outputs, role);
     }
@@ -327,10 +373,10 @@ public:
             configured = opus && status == OPUS_OK;
         } else if (codec == Codec::LPCM) configured = true;
         if (!configured) { error("decoder unavailable"); return; }
-        player.start(codec == Codec::AAC_LC);
+        player.start(codec == Codec::AAC_LC, ch);
     }
 
-    void feed(const uint8_t* data, size_t length, uint32_t) override {
+    void feed(const uint8_t* data, size_t length, uint32_t sample) override {
         if (!length) return;
         ++packets;
         if (!configured || length > 65535) return;
@@ -343,7 +389,8 @@ public:
             while (avcodec_receive_frame(aac, frame) == 0) {
                 if (frame->ch_layout.nb_channels == inputChannels && frame->sample_rate == inputRate) {
                     const uint8_t* planes[] = {frame->data[0], frame->data[1]};
-                    submit(planes, frame->nb_samples, AVSampleFormat(frame->format));
+                    submit(planes, frame->nb_samples, AVSampleFormat(frame->format), sample);
+                    sample += frame->nb_samples;
                 } else error("AAC format differs from SETUP");
                 av_frame_unref(frame);
             }
@@ -371,6 +418,7 @@ public:
 
     void reset() override {
         player.stop();
+        gap = {};
         if (packets) std::fprintf(stderr, "audio packets=%llu pcm_frames=%llu samples_per_channel=%llu\n",
                                   (unsigned long long)packets, (unsigned long long)frames,
                                   (unsigned long long)samples);

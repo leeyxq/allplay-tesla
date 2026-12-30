@@ -47,6 +47,8 @@ AudioStream::AudioStream(core::IAudioOutput::Role role,
         if (ownedOutput_) output_ = ownedOutput_.get();
         output_->configure(codec_, sampleRate_, channels_);
     }
+    music_ = role == core::IAudioOutput::Role::Media && codec == AudioCodec::AAC_LC &&
+             channels == 2 && (sampleRate == 48000 || sampleRate == 44100);
     stop_.store(false);
     thread_ = std::thread([this] { run(); });
     LOG_INFO("Audio stream ready dataPort=%u controlPort=%u (codec=%d %dHz %dch)",
@@ -76,10 +78,16 @@ void AudioStream::run()
     bool haveLast = false;
     int gapLogs = 0;
     uint64_t audioPkts = 0;
+    auto report = lastRx + std::chrono::seconds(10);
+    long long maxGap = 0;
 
     while (!stop_.load()) {
-        const int n = dataSock_->recv(buf, sizeof buf, kTimeoutMs);
-        if (n <= 0) continue;   // timeout/closed
+        const bool waiting = music_ && pending_.size() > MusicJitter::baseline;
+        const int n = dataSock_->recv(buf, sizeof buf, waiting ? 10 : kTimeoutMs);
+        if (n <= 0) {
+            if (waiting && !stop_.load()) drain();
+            continue;
+        }
 
         const auto now = std::chrono::steady_clock::now();
         const auto gapMs =
@@ -103,6 +111,16 @@ void AudioStream::run()
         const uint32_t sample = (uint32_t(buf[4]) << 24) | (uint32_t(buf[5]) << 16) |
                                 (uint32_t(buf[6]) << 8) | uint32_t(buf[7]);
         const uint16_t seq = uint16_t((buf[2] << 8) | buf[3]);   // RTP sequence number (for reordering)
+        if (music_) {
+            maxGap = std::max<long long>(maxGap, gapMs);
+            if (now >= report) {
+                LOG_INFO("Music RTP max_gap_ms=%lld skipped=%llu late=%llu reordered=%llu pending=%zu",
+                         maxGap, (unsigned long long)skipped_, (unsigned long long)late_,
+                         (unsigned long long)reordered_, pending_.size());
+                maxGap = 0;
+                report = now + std::chrono::seconds(10);
+            }
+        }
         if (gapMs > 80 && gapLogs < 40) {
             ++gapLogs;
             LOG_WARN("Audio receive gap %lldms (seq %u->%u, dropped %d)", (long long)gapMs,
@@ -129,21 +147,37 @@ void AudioStream::deliver(const uint8_t* payload, size_t len, uint32_t sample, u
     // 16-bit RTP sequence number -> 64-bit extended sequence number (signed delta handles both wraparound and reordering)
     if (!haveSeq_) {
         haveSeq_ = true;
-        nextSeq_ = seq;
+        // Leave a preceding sequence epoch for late packets near zero.
+        nextSeq_ = lastExt_ = (music_ ? 65536ULL : 0ULL) + seq;
         lastRaw_ = seq;
-        lastExt_ = seq;
     } else {
         lastExt_ += int16_t(uint16_t(seq - lastRaw_));
         lastRaw_ = seq;
     }
-    if (lastExt_ < nextSeq_) return;   // arrived too late (already played), drop
+    if (lastExt_ < nextSeq_) {
+        if (music_) ++late_;
+        return;
+    }
+    if (music_ && lastExt_ == nextSeq_ && !pending_.empty()) ++reordered_;
 
     pending_[lastExt_] = Pkt{std::vector<uint8_t>(payload, payload + len), sample};
 
-    // Skip a gap only when the jitter buffer fills, then drain consecutive packets.
-    constexpr size_t kMaxJitter = 8;   // ~170ms (21.3ms per packet for 48kHz AAC)
-    while (!pending_.empty() && (pending_.begin()->first == nextSeq_ || pending_.size() > kMaxJitter)) {
+    drain();
+}
+
+void AudioStream::drain()
+{
+    // Voice and sparse bursts keep the original packet-count policy.
+    while (!pending_.empty()) {
         auto it = pending_.begin();
+        if (it->first != nextSeq_) {
+            if (pending_.size() <= MusicJitter::baseline) break;
+            if (music_) {
+                const unsigned queued = output_ ? output_->queuedMediaMs() : 0;
+                if (jitter_.wait(pending_.size(), std::chrono::steady_clock::now(), queued)) break;
+                skipped_ += it->first - nextSeq_;
+            }
+        }
         if (output_) output_->feed(it->second.payload.data(), it->second.payload.size(), it->second.sample);
         // Pair the RTP sample and wall time at delivery, not at the next /feedback poll.
         {
@@ -153,6 +187,7 @@ void AudioStream::deliver(const uint8_t* payload, size_t len, uint32_t sample, u
         nextSeq_ = it->first + 1;
         pending_.erase(it);
     }
+    if (pending_.empty() && music_) jitter_.clear();
 }
 
 }  // namespace core::airplay

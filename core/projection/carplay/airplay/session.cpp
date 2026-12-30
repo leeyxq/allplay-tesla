@@ -430,7 +430,12 @@ RtspResponse Session::handleSetup(const RtspRequest& req)
                 if (!services_ || !services_->makeUdpSocket || !audio_ || shared_.empty()) continue;
                 const AudioFmt fmt = parseAudioFormat(bplist::uintOf(bplist::dictGet(s, "audioFormat")));
                 using Role = core::IAudioOutput::Role;
-                const auto role = type == 101 ? Role::Alternate : Role::Main;
+                // Only 102 is advertised for buffered AAC media. Keep voice,
+                // microphone and alternate streams on their original paths.
+                const auto kind = bplist::dictGet(s, "audioType");
+                const bool media = type == 102 && fmt.codec == AudioCodec::AAC_LC &&
+                                   (!kind || bplist::strOf(kind) == "media");
+                const auto role = type == 101 ? Role::Alternate : media ? Role::Media : Role::Main;
                 auto stream = std::make_unique<AudioStream>(role,
                     services_->makeUdpSocket, shared_, std::to_string(scid),
                     fmt.codec, fmt.rate, fmt.channels, audio_);
