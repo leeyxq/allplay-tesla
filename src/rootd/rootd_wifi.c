@@ -27,11 +27,11 @@ static int present(const char *path) {
 
 // The 200.11 TCU exports two VLANs on eth0. wifi-power-tcu creates the
 // station on 21 and wifi-sap-power creates the hotspot on 22.
-static int tcu_ap(int fd, const char *name) {
+static int tcu_vlan(int fd, const char *name, int vid) {
     struct vlan_ioctl_args v = {.cmd = GET_VLAN_VID_CMD};
     strcpy(v.device1, name);
     if (ioctl(fd, SIOCGIFVLAN, &v)) return errno == EINVAL ? 0 : -1;
-    if (v.u.VID != 22) return 0;
+    if (v.u.VID != vid) return 0;
     v.cmd = GET_VLAN_REALDEV_NAME_CMD;
     if (ioctl(fd, SIOCGIFVLAN, &v)) return -1;
     return !strcmp(v.u.device2, "eth0");
@@ -119,6 +119,23 @@ static int address_on(const struct ifaddrs *list, const struct ifaddrs *link, Ho
     return out->index != 0;
 }
 
+// A station can still be acquiring a lease while the AP is already usable.
+// Never use a station address as the CarPlay endpoint or publish it in logs.
+static WifiStation station_on(const struct ifaddrs *list, int fd) {
+    const struct ifaddrs *sta = NULL;
+    for (const struct ifaddrs *p = list; p; p = p->ifa_next) {
+        if (!usable(p, AF_PACKET)) continue;
+        int match = tcu_vlan(fd, p->ifa_name, 21);
+        if (match < 0 || (match && sta)) return STA_UNKNOWN;
+        if (match) sta = p;
+    }
+    if (!sta) return STA_DOWN;
+    if (!(sta->ifa_flags & IFF_RUNNING)) return STA_NO_IPV4;
+    Hotspot local = {0};
+    int result = address_on(list, sta, &local);
+    return result < 0 ? STA_UNKNOWN : result ? STA_READY : STA_NO_IPV4;
+}
+
 // ConnMan can assign the address to a bridge. Follow only a confirmed AP's
 // bridge membership, never a default route, station address or arbitrary bridge.
 static int discover(const struct ifaddrs *list, int fd, bool tcu, int *hardware, Hotspot *out) {
@@ -135,7 +152,7 @@ static int discover(const struct ifaddrs *list, int fd, bool tcu, int *hardware,
             if (!out) return 0; // A disabled hotspot only needs a hardware check.
         }
         if (!usable(p, AF_PACKET)) continue;
-        int match = tcu ? tcu_ap(fd, p->ifa_name)
+        int match = tcu ? tcu_vlan(fd, p->ifa_name, 22)
                         : local_ap(((const struct sockaddr_ll *)p->ifa_addr)->sll_ifindex);
         if (match < 0 || (match && ap)) return -1;
         if (match) ap = p;
@@ -162,9 +179,10 @@ int rootd_wifi_tcu(void) {
     return tcu;
 }
 
-WifiDevice rootd_wifi_probe(int enabled, long long now_ms, Hotspot *out) {
+WifiDevice rootd_wifi_probe(int enabled, long long now_ms, Hotspot *out, WifiStation *station) {
     static long long deadline;
     *out = (Hotspot){0};
+    if (station) *station = STA_UNKNOWN;
     if (enabled != 1) deadline = 0;
     if (enabled < 0) return WIFI_UNKNOWN;
     int tcu = rootd_wifi_tcu();
@@ -177,12 +195,16 @@ WifiDevice rootd_wifi_probe(int enabled, long long now_ms, Hotspot *out) {
         int module = present("/var/lib/wifi-bt-module-name");
         hardware = qca == 1 || module == 1 ? 1 : (qca || module ? -1 : 0);
     }
-    if (!enabled && hardware == 1) return WIFI_STANDBY;
+    bool standby = !enabled && hardware == 1;
+    if (standby && !(station && tcu)) return WIFI_STANDBY;
     struct ifaddrs *list;
-    if (getifaddrs(&list)) return WIFI_UNKNOWN;
+    if (getifaddrs(&list)) return standby ? WIFI_STANDBY : WIFI_UNKNOWN;
     int fd = tcu ? socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0) : -1;
+    if (station && fd >= 0) *station = station_on(list, fd);
     Hotspot found = {0};
-    int result = tcu && fd < 0 ? -1 : discover(list, fd, tcu, &hardware, enabled ? &found : NULL);
+    int result = 0;
+    if (!standby)
+        result = tcu && fd < 0 ? -1 : discover(list, fd, tcu, &hardware, enabled ? &found : NULL);
     if (fd >= 0) close(fd);
     freeifaddrs(list);
     if (!enabled)

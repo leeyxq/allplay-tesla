@@ -95,7 +95,7 @@ int local_ap(unsigned index) {
 static Hotspot probe(int on, long long now, WifiDevice expected) {
     Hotspot out;
     memset(&out, 0xcc, sizeof out);
-    assert(rootd_wifi_probe(on, now, &out) == expected);
+    assert(rootd_wifi_probe(on, now, &out, NULL) == expected);
     if (expected == WIFI_READY) assert(hotspot_valid(&out));
     else assert(!out.index && !out.ip[0] && !out.ifname[0] && !out.prefix);
     return out;
@@ -110,6 +110,19 @@ int main(void) {
     address("wlan1", "192.168.22.2", "255.255.255.0");
     link_entry("other", 4);
     address("other", "10.1.2.3", "255.255.255.0");
+    WifiStation sta;
+    Hotspot ap;
+    assert(rootd_wifi_probe(0, 100, &ap, &sta) == WIFI_STANDBY);
+    assert(sta == STA_NO_IPV4 && !ap.index); // old address, no carrier
+    entries[1].ifa_flags |= IFF_RUNNING;
+    assert(rootd_wifi_probe(0, 200, &ap, &sta) == WIFI_STANDBY);
+    assert(sta == STA_READY && !ap.index);
+    ips[2].sin_addr.s_addr = inet_addr("169.254.1.2");
+    assert(rootd_wifi_probe(0, 300, &ap, &sta) == WIFI_STANDBY && sta == STA_NO_IPV4);
+    ips[2].sin_addr.s_addr = inet_addr("192.168.22.2");
+    entries[1].ifa_flags = 0;
+    assert(rootd_wifi_probe(0, 400, &ap, &sta) == WIFI_STANDBY && sta == STA_DOWN);
+    entries[1].ifa_flags = IFF_UP | IFF_RUNNING;
     probe(1, 1000, WIFI_STARTING);
     link_entry("ap-renamed", 16);
     entries[5].ifa_flags = 0;
@@ -118,9 +131,16 @@ int main(void) {
     probe(1, 16000, WIFI_NO_LINK);
     entries[5].ifa_flags = IFF_UP;
     Hotspot out = probe(1, 17000, WIFI_READY);
+    assert(rootd_wifi_probe(1, 17001, &ap, &sta) == WIFI_READY);
+    assert(sta == STA_READY && hotspot_equal(&ap, &out));
+    entries[1].ifa_flags = 0;
+    assert(rootd_wifi_probe(1, 17002, &ap, &sta) == WIFI_READY);
+    assert(sta == STA_DOWN && hotspot_equal(&ap, &out));
+    entries[1].ifa_flags = IFF_UP | IFF_RUNNING;
     assert(out.index == 16 && !strcmp(out.ifname, "ap-renamed") &&
            !strcmp(out.ip, "10.11.9.1") && out.prefix == 23);
     vlan_error = EACCES;
+    assert(rootd_wifi_probe(0, 17500, &ap, &sta) == WIFI_STANDBY && sta == STA_UNKNOWN);
     probe(1, 18000, WIFI_UNKNOWN);
     vlan_error = 0;
     masks[6].sin_addr.s_addr = inet_addr("255.0.255.0");
@@ -152,6 +172,8 @@ int main(void) {
     link_entry("radio", 8);
     address("radio", "172.17.5.65", "255.255.255.192");
     out = probe(1, 59000, WIFI_READY);
+    assert(rootd_wifi_probe(1, 59001, &ap, &sta) == WIFI_READY && sta == STA_UNKNOWN);
+    assert(hotspot_equal(&ap, &out));
     assert(out.index == 8 && out.prefix == 26 && !strcmp(out.ip, "172.17.5.65"));
     ap_index = 99; // Two APs cannot be distinguished by their addresses alone.
     probe(1, 60000, WIFI_UNKNOWN);

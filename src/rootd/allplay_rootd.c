@@ -126,22 +126,11 @@ static long long next_switch_check;
 static int actual_bt = -1, actual_hotspot = -1;
 
 static void publish_switches(int bluetooth, unsigned pending) {
-    // Preserve the wire format and report the legacy OTA switch as unavailable.
     rootd_state_publish(bluetooth, actual_hotspot, pending, radios, -1, share_state,
                         rootd_mfi_missing());
 }
 
-// Main thread only. Keep the pre-suspend intent separate from the live
-// values published to the UI while the two services are coming back.
-enum { WAKE_BT = 1u, WAKE_AP = 2u };
-static struct {
-    unsigned wanted, repair, watch;
-    bool ap_off_requested, ap_cycled, ap_restart, ap_link_repair;
-    unsigned ap_attempts;
-    RootdPower power;
-    unsigned deferred, exhausted;
-    long long repair_until, watch_until, bt_due, ap_due, ap_bad_since;
-} radio;
+static RootdRadio radio;
 
 static void on_signal(int sig) {
     (void)sig;
@@ -240,20 +229,8 @@ static void wifi_resume_window(bool active) {
 static void wifi_resume_window(bool active) { (void)active; }
 #endif
 static void radio_request(unsigned bit, bool on) {
-    // A new switch command supersedes only that switch's automatic work.
-    radio.repair &= ~bit;
-    radio.watch &= ~bit;
-    radio.deferred &= ~bit;
-    radio.exhausted &= ~bit;
-    if (on) radio.wanted |= bit;
-    else radio.wanted &= ~bit;
-    if (bit == WAKE_AP) {
-        wifi_resume_window(false);
-        radio.ap_off_requested = !on;
-        radio.ap_restart = radio.ap_cycled = radio.ap_link_repair = false;
-        radio.ap_bad_since = radio.ap_due = 0;
-        radio.ap_attempts = 0;
-    }
+    rootd_radio_request(&radio, bit, on);
+    if (bit == WAKE_AP) wifi_resume_window(false);
     if (bit == WAKE_BT && !on) front_power = (FrontPowerGuard){0};
 }
 
@@ -288,10 +265,9 @@ static void observe_suspend(void) {
         initialized = true;
     }
     if (delta >= 500) {
-        radio.deferred = radio.wanted;
         logmsg("resume after %lld ms, waiting for panel state", delta);
     }
-    enum PowerChange change = rootd_power_step(&radio.power, t, preparing, delta >= 500,
+    enum PowerChange change = rootd_radio_step(&radio, t, preparing, delta >= 500,
                                                rootd_control_quiet());
     if (change == POWER_SAME) return;
     next_switch_check = 0;
@@ -303,26 +279,15 @@ static void observe_suspend(void) {
         return;
     }
     if (change == POWER_CONTINUE) {
-        // Re-evaluate the actual switches instead of replaying a stale
-        // recovery. Finish a pending off/on cycle only if still wanted.
-        radio.repair = radio.ap_restart ? radio.wanted & WAKE_AP : 0;
-        radio.watch = radio.exhausted = 0;
-        radio.repair_until = radio.ap_bad_since = 0;
-        radio.ap_attempts = 0;
-        last_bt_tick = 0;
+        if (!(radio.exhausted & WAKE_BT)) last_bt_tick = 0;
         logmsg("automatic radio work resumed");
         return;
     }
-    radio.watch = radio.repair = radio.deferred & radio.wanted;
-    radio.deferred = radio.exhausted = 0;
-    radio.repair_until = t + 90000;
-    radio.watch_until = t + 30000;
+    // The station VLAN may not have been recreated yet. Only a real wake
+    // with an existing station and a requested hotspot gets this grace.
+    radio.station_wait.expected = (radio.repair & WAKE_AP) &&
+        (radios.station == STA_READY || radios.station == STA_NO_IPV4);
     wifi_resume_window((radio.repair & WAKE_AP) != 0);
-    radio.bt_due = radio.power.wake_time + 2000;
-    radio.ap_due = radio.power.wake_time + 5000;
-    radio.ap_bad_since = 0;
-    radio.ap_cycled = radio.ap_restart = radio.ap_link_repair = false;
-    radio.ap_attempts = 0;
     logmsg("resume: restore bluetooth=%d hotspot=%d",
            !!(radio.repair & WAKE_BT), !!(radio.repair & WAKE_AP));
     if (!radio.repair) return;
@@ -1308,11 +1273,47 @@ static int bluetooth_active(void) {
 }
 
 static unsigned pending_switches(void) {
-    return rootd_control_pending() |
+    return rootd_control_pending() | (radio.manual_ap.pending ? WAKE_AP : 0u) |
         ((bt_state == BT_STARTING || bt_state == BT_PREPARED) ? 1u : 0u);
 }
 
 static void resume_radios(void);
+static bool sap_toggle(bool enabled);
+
+static bool defer_hotspot(long long t) {
+    bool waiting = radio.station_wait.until != 0;
+    bool defer = rootd_wait_station(&radio.station_wait, radios.station, t);
+    if (waiting != defer)
+        logmsg("Wi-Fi coexistence: mono_ms=%lld %s", t, defer ? "waiting for station address" :
+               radios.station == STA_READY ? "station ready" : "station wait expired");
+    return defer;
+}
+
+static void progress_manual_hotspot(void) {
+    if (!radio.manual_ap.pending || (rootd_control_pending() & WAKE_AP)) return;
+    long long t = now_ms();
+    enum ApAction action = rootd_ap_progress(&radio.manual_ap, actual_hotspot, t,
+                                             !rootd_ap_owned() && rootd_wifi_tcu() == 1);
+    if (action == AP_CONFIRMED || action == AP_TIMEOUT) {
+        radio.station_wait = (RootdStationWait){0};
+        if (action == AP_TIMEOUT) logmsg("manual hotspot request timed out, leaving native state unchanged");
+        return;
+    }
+    if (action != AP_START_ON && action != AP_RETRY_ON) return;
+    radio.manual_ap.queued = true;
+    if (defer_hotspot(t)) return;
+    if (!running || auto_paused() || (rootd_control_pending() & WAKE_AP)) return;
+    // Never repeat a switch command on an indeterminate probe.
+    if (actual_hotspot < 0 || rootd_wifi_tcu() != 1 ||
+        rootd_ap_owned() || !sap_toggle(true)) {
+        radio.manual_ap = (RootdApCommand){0};
+        logmsg("manual hotspot command not dispatched");
+        return;
+    }
+    bool retried = radio.manual_ap.retried;
+    radio.manual_ap = rootd_ap_command(true, now_ms());
+    radio.manual_ap.retried = retried;
+}
 
 // Keep toggles independent. ConnMan can also change the AP outside AllPlay.
 // Do not turn a previously disabled hotspot on just because a phone is nearby.
@@ -1337,7 +1338,10 @@ static void sync_switches(void) {
     actual_bt = bluetooth_active();
     actual_hotspot = sap_enabled();
     Hotspot next;
-    radios.wifi = rootd_wifi_probe(actual_hotspot, now_ms(), &next);
+    WifiStation station = STA_UNKNOWN;
+    bool monitor = actual_hotspot == 1 || (radio.manual_ap.pending && radio.manual_ap.on) ||
+                   ((radio.repair | radio.watch) & WAKE_AP);
+    radios.wifi = rootd_wifi_probe(actual_hotspot, now_ms(), &next, monitor ? &station : NULL);
     if (rootd_ap_owned() && radios.wifi == WIFI_READY && !rootd_ap_matches(&next)) {
         next = (Hotspot){0};
         radios.wifi = WIFI_NO_LINK;
@@ -1347,9 +1351,16 @@ static void sync_switches(void) {
     if (hotspot.index && !hotspot_equal(&hotspot, &next)) withdraw_hotspot();
     observe_suspend();
     if (auto_paused()) return;
+    if (monitor && station != radios.station) {
+        const char *status = station == STA_READY ? "ipv4-ready" : station == STA_NO_IPV4 ?
+                             "no-ipv4" : station == STA_DOWN ? "down" : "unknown";
+        logmsg("Wi-Fi coexistence: mono_ms=%lld station=%s hotspot=%d", now_ms(), status, actual_hotspot);
+    }
+    radios.station = station;
+    progress_manual_hotspot();
     // The board can lose its virtual interface during a driver restart.
     // Reuse the bounded wake path, without adopting another application's AP.
-    if (rootd_ap_owned() && (radio.wanted & WAKE_AP) && !radio.ap_off_requested &&
+    if (!radio.manual_ap.pending && rootd_ap_owned() && (radio.wanted & WAKE_AP) && !radio.ap_off_requested &&
         !(radio.exhausted & WAKE_AP) && (actual_hotspot == 0 || radios.wifi == WIFI_NO_LINK))
         radio.repair |= WAKE_AP;
     resume_radios();
@@ -1385,7 +1396,7 @@ static void sync_switches(void) {
                           !rootd_discovery_active());
     // An incoming toggle may have paused attempts while we published.
     if (rootd_control_pending() || auto_paused()) rootd_reconnect_ready(false);
-    next_switch_check = now_ms() + 3000;
+    next_switch_check = now_ms() + (radio.manual_ap.pending || radio.station_wait.until ? 1000 : 3000);
 }
 
 static bool connman_get_string(const char *property, char *out, size_t cap, int timeout_ms) {
@@ -1899,66 +1910,13 @@ static bool sap_toggle(bool enabled) {
         dbus_message_unref(msg);
         return false;
     }
-    DBusMessage *reply = bus_call(msg, 10000);
-    if (!reply) return false;
-    dbus_message_unref(reply);
-    return true;
-}
-
-static bool wait_sap(int wanted, int ms) {
-    for (int elapsed = 0; elapsed < ms; elapsed += 500) {
-        if (!running || (rootd_control_pending() & 2u)) return false;
-        usleep(500000);
-        qtcar_tick();
-        bt_tick();
-        if (sap_enabled() == wanted) return true;
-    }
-    return sap_enabled() == wanted;
-}
-
-static bool hotspot_enable(void) {
-    logmsg("enable Wi-Fi hotspot");
-    int was = sap_enabled();
-    if (was == 1) {
-        logmsg("hotspot already enabled");
-        clear_handoff();
-        return true;
-    }
-    if (running && sap_toggle(true) && wait_sap(1, 15000)) {
-        logmsg("Wi-Fi hotspot enabled");
-        return true;
-    }
-    if (rootd_ap_owned() || rootd_wifi_tcu() != 1) {
-        if (rootd_ap_owned() && !sap_toggle(false))
-            logmsg("onboard AP cleanup incomplete");
-        return false;
-    }
-    // BlueZ/Connman can leave SapEnabled stuck after an earlier failure.
-    // The manual recovery sequence was ToggleSap(false) then ToggleSap(true).
-    if (!running || (rootd_control_pending() & 2u)) return false;
-    logmsg("retrying hotspot with ToggleSap(false) then true");
-    sap_toggle(false);
-    for (int i = 0; i < 4; ++i) {
-        if (!running || (rootd_control_pending() & 2u)) return false;
-        usleep(500000);
-        qtcar_tick();
-        bt_tick();
-    }
-    if (running && sap_toggle(true) && wait_sap(1, 15000)) {
-        logmsg("Wi-Fi hotspot enabled after retry");
-        return true;
-    }
-    logmsg("Wi-Fi hotspot did not become enabled");
-    return false;
-}
-
-static bool hotspot_disable(void) {
-    logmsg("disable Wi-Fi hotspot");
-    withdraw_hotspot();
-    if (!sap_toggle(false)) return false;
-    if (!wait_sap(0, 5000)) return false;
-    logmsg("Wi-Fi hotspot disabled");
-    return true;
+    // ToggleSap is asynchronous. The switch state, not successful queueing,
+    // confirms completion. Avoid holding up shutdown and suspend detection.
+    dbus_message_set_no_reply(msg, TRUE);
+    bool sent = ensure_bus() && dbus_connection_send(bus, msg, NULL);
+    dbus_message_unref(msg);
+    if (sent) dbus_connection_read_write(bus, 0);
+    return sent;
 }
 
 // A live dispatcher and Powered=true do not mean that the controller retained its
@@ -2021,7 +1979,9 @@ static int tcu_beaconing(void) {
 static int hotspot_link(void) {
     if (radios.wifi == WIFI_UNKNOWN || radios.wifi == WIFI_STARTING) return -1;
     if (radios.wifi != WIFI_READY) return 0;
-    if (rootd_wifi_tcu() != 1) return 1;
+    // A healthy live session already proves the link. Don't repeatedly
+    // query the modem while the phone is negotiating or projecting.
+    if (rootd_iap2_receiver_state() >= RX_CONNECTING || rootd_wifi_tcu() != 1) return 1;
     // A failed modem query does not invalidate a confirmed live address.
     int beacon = tcu_beaconing();
     if (beacon < 0 && (radio.repair & WAKE_AP))
@@ -2030,7 +1990,8 @@ static int hotspot_link(void) {
 }
 
 static void restart_hotspot(bool link_repair) {
-    if (sap_enabled() != 1 || !running || auto_paused() || (rootd_control_pending() & WAKE_AP)) return;
+    if (sap_enabled() != 1 || !running || auto_paused() || (rootd_control_pending() & WAKE_AP) ||
+        rootd_iap2_receiver_state() >= RX_CONNECTING) return;
     if (!rootd_ap_cycle_allowed(radio.ap_attempts, radio.repair_until, now_ms())) return;
     logmsg("resume: hotspot enabled without usable link, restarting once");
     radio.repair |= WAKE_AP;
@@ -2049,14 +2010,8 @@ static void resume_hotspot(long long t) {
         return; // unavailable is not off
     }
     if (link == 1) {
-        radio.ap_bad_since = 0;
-        radio.ap_restart = false;
-        radio.ap_link_repair = false;
-        radio.ap_attempts = 0;
-        if (radio.repair & WAKE_AP) {
-            radio.repair &= ~WAKE_AP;
-            logmsg("resume: Wi-Fi hotspot and interface ready");
-        }
+        if (radio.repair & WAKE_AP) logmsg("resume: Wi-Fi hotspot and interface ready");
+        rootd_radio_ap_ready(&radio);
         return;
     }
     radio.repair |= WAKE_AP;
@@ -2064,6 +2019,7 @@ static void resume_hotspot(long long t) {
     if (!radio.ap_bad_since) radio.ap_bad_since = t;
     if (t < radio.ap_due || !running || (rootd_control_pending() & WAKE_AP)) return;
     if (actual_hotspot == 0 || radio.ap_restart) {
+        if (!radio.ap_restart && defer_hotspot(t)) return;
         if (sap_enabled() != actual_hotspot || auto_paused() || (rootd_control_pending() & WAKE_AP)) return;
         if (!rootd_ap_retry_allowed(radio.ap_attempts, radio.repair_until, now_ms())) return;
         // A slow TCU can outlive the initial watch. Renew for each actual
@@ -2096,6 +2052,7 @@ static void resume_radios(void) {
     long long t = now_ms();
     if (auto_paused()) return;
     if (t >= radio.watch_until) radio.watch = 0;
+    if (!((radio.watch | radio.repair) & WAKE_AP)) radio.ap_attempts = 0;
     if (!radio.repair && !radio.watch) radio.repair_until = 0;
     if (radio.repair && !radio.repair_until) radio.repair_until = t + 90000;
     if (rootd_repair_expired(radio.repair_until, t)) {
@@ -2103,6 +2060,7 @@ static void resume_radios(void) {
         radio.exhausted |= radio.repair;
         if (radio.repair & WAKE_BT) last_bt_tick = t;
         radio.watch = radio.repair = 0;
+        radio.station_wait = (RootdStationWait){0};
         radio.ap_restart = radio.ap_link_repair = false;
         radio.repair_until = 0;
         radio.ap_attempts = 0;
@@ -2114,7 +2072,7 @@ static void resume_radios(void) {
     if (actual_hotspot == 0) radio.ap_off_requested = false;
     // Outside a resume, follow native hotspot changes as before. Never
     // adopt a transient off from a suspend hook or a failed D-Bus read.
-    if (!(check & WAKE_AP) && !auto_paused() && !radio.ap_off_requested) {
+    if (!(check & WAKE_AP) && !radio.manual_ap.pending && !auto_paused() && !radio.ap_off_requested) {
         if (radios.wifi == WIFI_READY) radio.exhausted &= ~WAKE_AP;
         if (actual_hotspot == 1) radio.wanted |= WAKE_AP;
         if (actual_hotspot == 0) radio.wanted &= ~WAKE_AP;
@@ -2712,11 +2670,33 @@ static void apply_switches(void) {
         sync_switches();
     }
     int hotspot = rootd_control_take(false);
-    if (hotspot >= 0) {
+    if (hotspot == 1 && auto_paused()) {
+        logmsg("ignoring hotspot activation during standby");
+        publish_switches(actual_bt, pending_switches());
+    } else if (hotspot >= 0) {
+        // Repeated on requests must not reset an in-progress station wait
+        // or send another ToggleSap while the first is still unconfirmed.
+        if (hotspot && radio.manual_ap.pending && radio.manual_ap.on && !rootd_ap_owned() &&
+            rootd_wifi_tcu() == 1) {
+            sync_switches();
+            return;
+        }
+        bool superseding = radio.manual_ap.pending;
         radio_request(WAKE_AP, hotspot != 0);
         publish_switches(actual_bt, pending_switches() | 2u);
-        if (hotspot) hotspot_enable();
-        else hotspot_disable();
+        if (!hotspot) withdraw_hotspot();
+        // Always send an opposite command even if the last observed state
+        // still matches it. A previous asynchronous write may be in flight.
+        if (hotspot && !rootd_ap_owned() && rootd_wifi_tcu() == 1) {
+            // The first main-loop probe checks both links before dispatch.
+            radio.manual_ap = (RootdApCommand){.pending = true, .on = true, .queued = true,
+                                                .supersedes_off = superseding};
+        } else if (!hotspot || superseding || sap_enabled() != 1) {
+            if (running && !(rootd_control_pending() & WAKE_AP) &&
+                (!hotspot || !auto_paused()) && sap_toggle(hotspot != 0))
+                radio.manual_ap = rootd_ap_command(hotspot != 0, now_ms());
+            else logmsg("manual hotspot command not dispatched");
+        } else clear_handoff();
         if (running) sync_switches();
     }
 }

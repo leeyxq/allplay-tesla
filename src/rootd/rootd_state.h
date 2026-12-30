@@ -12,6 +12,10 @@ enum { HCI_MISSING = -2, HCI_UNKNOWN = -1 };
 typedef enum {
     WIFI_UNKNOWN, WIFI_MISSING, WIFI_STANDBY, WIFI_READY, WIFI_NO_LINK, WIFI_STARTING
 } WifiDevice;
+// Local link evidence only. An address does not imply Internet access.
+typedef enum {
+    STA_UNKNOWN, STA_DOWN, STA_NO_IPV4, STA_READY
+} WifiStation;
 // Positive states mean sharing is requested. Only ACTIVE confirms routing.
 typedef enum {
     SIM_SHARE_UNAVAILABLE = -1, SIM_SHARE_OFF = 0, SIM_SHARE_WAIT_AP,
@@ -21,6 +25,7 @@ typedef struct {
     int hci; // HCI index or one of the negative values above
     AdapterRole role;
     WifiDevice wifi;
+    WifiStation station;
 } RootdRadios;
 typedef struct {
     int bluetooth, hotspot;
@@ -31,6 +36,7 @@ typedef struct {
     bool mfi_missing; // True only after both the chip and file identity are unavailable.
 } RootdState;
 
+// v6 appends the router station state to v5, only when known.
 // v5 <bluetooth> <hotspot> <pending> <hci> <role> <wifi> <va_block> <sim_share> <mfi_missing>
 // v1 carries the first three values, v2 the first six, v3 the first seven and v4 the first eight.
 bool rootd_state_read(const char *path, RootdState *out);

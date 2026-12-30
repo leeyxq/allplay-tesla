@@ -551,6 +551,20 @@ def check_wireless_labels(pixmap, bluetooth, hotspot, publish, switches, on, off
     assert check("3 1 1", ("gray", "red"))[0] == front[0]
     check("3 1 3", ("gray", "gray"), hotspot_on=True)
 
+    # Only the router state changes. Keep the AP switch and Bluetooth row
+    # intact, then return to the original hint with a legacy v2 snapshot.
+    original = labels(188, 388, 9)
+    seen = {original[1]}
+    for station in (1, 2, 3):
+        publish("0 1 0", "3 1 3", station=station)
+        def updated_station():
+            bt, ap = labels(188, 388, 9)
+            assert bt == original[0] and switches() == (off, on)
+            return ap if ap not in seen else None
+        seen.add(wait_for(updated_station))
+    publish("0 1 0", "3 1 3")
+    wait_for(lambda: labels(188, 388, 9) == original)
+
     # Only the locked endpoint changes. The v2 state stays ready throughout.
     def endpoint_pixels():
         return labels(600, 508)[1]
@@ -1062,9 +1076,11 @@ def check_settings(mode, name, height):
             check_sim_share(win, pixmap, left, tmp, native)
         check_mfi_warning(pixmap, tmp, offset)
         if timed:
-            def publish(values, details=None, *, sim_share=None):
+            def publish(values, details=None, *, sim_share=None, station=None):
                 path = Path(tmp, "next")
-                if sim_share is None:
+                if station is not None:
+                    path.write_text(f"v6 {values} {details} -1 0 0 {station}\n")
+                elif sim_share is None:
                     path.write_text(f"v1 {values}\n" if details is None else f"v2 {values} {details}\n")
                 else:
                     assert details is not None

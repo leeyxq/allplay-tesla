@@ -20,10 +20,16 @@ static bool valid(const RootdState *s) {
            s->pending <= 3 && r.hci >= HCI_MISSING && r.hci < UINT16_MAX &&
            (unsigned)r.role <= ADAPTER_REAR && (r.hci >= 0 || r.role == ADAPTER_UNKNOWN) &&
            (unsigned)r.wifi <= WIFI_STARTING && s->va_block >= -1 && s->va_block <= 1 &&
-           s->sim_share >= SIM_SHARE_UNAVAILABLE && s->sim_share <= SIM_SHARE_ERROR;
+           s->sim_share >= SIM_SHARE_UNAVAILABLE && s->sim_share <= SIM_SHARE_ERROR &&
+           (unsigned)r.station <= STA_READY;
 }
 
 static int format(char *line, size_t size, const RootdState *s) {
+    if (s->radios.station != STA_UNKNOWN)
+        return snprintf(line, size, "v6 %d %d %u %d %u %u %d %d %d %u\n",
+                        s->bluetooth, s->hotspot, s->pending, s->radios.hci,
+                        (unsigned)s->radios.role, (unsigned)s->radios.wifi, s->va_block,
+                        s->sim_share, s->mfi_missing, (unsigned)s->radios.station);
     return snprintf(line, size, "v5 %d %d %u %d %u %u %d %d %d\n", s->bluetooth, s->hotspot, s->pending,
                     s->radios.hci, (unsigned)s->radios.role, (unsigned)s->radios.wifi, s->va_block,
                     s->sim_share, s->mfi_missing);
@@ -44,18 +50,20 @@ bool rootd_state_read(const char *path, RootdState *out) {
     close(fd);
     if (!ok) return false;
     RootdState s = {.radios.hci = HCI_UNKNOWN, .va_block = -1, .sim_share = SIM_SHARE_UNAVAILABLE};
-    unsigned version, role, wifi, missing;
+    unsigned version, role, wifi, missing, station;
     int share;
-    int fields = sscanf(line, "v%1u %2d %2d %1u %5d %1u %1u %2d %2d %1u", &version, &s.bluetooth,
-                        &s.hotspot, &s.pending, &s.radios.hci, &role, &wifi, &s.va_block, &share, &missing);
+    int fields = sscanf(line, "v%1u %2d %2d %1u %5d %1u %1u %2d %2d %1u %1u", &version, &s.bluetooth,
+                        &s.hotspot, &s.pending, &s.radios.hci, &role, &wifi, &s.va_block, &share, &missing, &station);
     int n;
-    if ((fields == 10 && version == 5 && missing <= 1) || (fields == 9 && version == 4) ||
+    if ((fields == 11 && version == 6 && missing <= 1 && station > STA_UNKNOWN && station <= STA_READY) ||
+        (fields == 10 && version == 5 && missing <= 1) || (fields == 9 && version == 4) ||
         (fields == 8 && version == 3) || (fields == 7 && version == 2)) {
         s.radios.role = (AdapterRole)role;
         s.radios.wifi = (WifiDevice)wifi;
         if (version >= 4) s.sim_share = (SimShareState)share;
-        if (version == 5) {
+        if (version >= 5) {
             s.mfi_missing = missing;
+            if (version == 6) s.radios.station = (WifiStation)station;
             n = format(canonical, sizeof canonical, &s);
         } else if (version == 4)
             n = snprintf(canonical, sizeof canonical, "v4 %d %d %u %d %u %u %d %d\n",
@@ -97,6 +105,7 @@ void rootd_state_publish(int bluetooth, int hotspot, unsigned pending_mask, Root
     if (published && bluetooth == last.bluetooth && hotspot == last.hotspot &&
         pending_mask == last.pending && radios.hci == last.radios.hci &&
         radios.role == last.radios.role && radios.wifi == last.radios.wifi &&
+        radios.station == last.radios.station &&
         va_block == last.va_block && sim_share == last.sim_share && mfi_missing == last.mfi_missing) return;
 
     // Replace the directory entry, never truncate a file held by a reader or

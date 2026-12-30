@@ -183,7 +183,8 @@ static bool refresh_switches(AllPlaySettings *s, long long now) {
     bool new_network = !hotspot_equal(&s->network, &network);
     if (new_network) settings_clear_hotspot_info(s);
     bool changed = s->radios.hci != next.radios.hci || s->radios.role != next.radios.role ||
-                   s->radios.wifi != next.radios.wifi || s->mfi_missing != next.mfi_missing || new_network;
+                   s->radios.wifi != next.radios.wifi || s->radios.station != next.radios.station ||
+                   s->mfi_missing != next.mfi_missing || new_network;
     s->mfi_missing = next.mfi_missing;
     s->radios = next.radios;
     s->network = network;
@@ -814,9 +815,13 @@ static void wireless_row(cairo_t *c, bool bluetooth, const AllPlaySettings *s) {
     }
     cairo_restore(c);
     label(c, bluetooth ? "CarPlay 蓝牙" : "Wi-Fi 热点", 188, y-18, 30, true, INK);
-    label(c, bluetooth ? "开启后，已配对的 iPhone 靠近时自动重连" : "为无线 CarPlay 提供网络连接",
-          188, y+23, 22, false, SECONDARY);
     const RootdRadios r = s->radios;
+    const char *hint = "为无线 CarPlay 提供网络连接";
+    if (bluetooth) hint = "开启后，已配对的 iPhone 靠近时自动重连";
+    else if (r.station == STA_READY) hint = "无线 CarPlay · 车机 Wi-Fi 已获取 IP";
+    else if (r.station == STA_NO_IPV4) hint = "无线 CarPlay · 车机 Wi-Fi 暂无 IP";
+    else if (r.station == STA_DOWN) hint = "无线 CarPlay · 车机 Wi-Fi 未连接";
+    label(c, hint, 188, y+23, 22, false, SECONDARY);
     char name[40];
     const char *detail = "设备状态未知";
     bool error = false;

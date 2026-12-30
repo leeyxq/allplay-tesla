@@ -40,6 +40,7 @@ static void check_state(int bt, int hotspot, unsigned pending, RootdRadios radio
     CHECK(s.va_block == va_block && s.sim_share == sim_share);
     CHECK(!s.mfi_missing);
     CHECK(s.radios.hci == radios.hci && s.radios.role == radios.role && s.radios.wifi == radios.wifi);
+    CHECK(s.radios.station == radios.station);
 }
 
 int main(void) {
@@ -47,9 +48,9 @@ int main(void) {
     CHECK(mkdtemp(dir) && chdir(dir) == 0);
     umask(0077);
     int bt, hotspot;
-    const RootdRadios unknown = {HCI_UNKNOWN, ADAPTER_UNKNOWN, WIFI_UNKNOWN};
-    const RootdRadios missing = {HCI_MISSING, ADAPTER_UNKNOWN, WIFI_MISSING};
-    RootdRadios detected = {12, ADAPTER_REAR, WIFI_STANDBY};
+    const RootdRadios unknown = {HCI_UNKNOWN, ADAPTER_UNKNOWN, WIFI_UNKNOWN, STA_UNKNOWN};
+    const RootdRadios missing = {HCI_MISSING, ADAPTER_UNKNOWN, WIFI_MISSING, STA_UNKNOWN};
+    RootdRadios detected = {12, ADAPTER_REAR, WIFI_STANDBY, STA_UNKNOWN};
     rootd_state_open();
     CHECK(!rootd_state_previous(&bt, &hotspot) && bt == -1 && hotspot == -1);
     rootd_state_publish(0, -1, 0, unknown, -1, SIM_SHARE_OFF, false);
@@ -60,8 +61,8 @@ int main(void) {
     rootd_state_publish(0, -1, 0, unknown, -1, SIM_SHARE_OFF, false);
     rootd_state_publish(2, 0, 0, unknown, -1, SIM_SHARE_OFF, false);
     rootd_state_publish(1, 1, 4, unknown, -1, SIM_SHARE_OFF, false);
-    rootd_state_publish(1, 1, 0, (RootdRadios){HCI_MISSING, ADAPTER_FRONT, WIFI_READY}, -1, SIM_SHARE_OFF, false);
-    rootd_state_publish(1, 1, 0, (RootdRadios){65535, ADAPTER_REAR, WIFI_READY}, -1, SIM_SHARE_OFF, false);
+    rootd_state_publish(1, 1, 0, (RootdRadios){HCI_MISSING, ADAPTER_FRONT, WIFI_READY, STA_UNKNOWN}, -1, SIM_SHARE_OFF, false);
+    rootd_state_publish(1, 1, 0, (RootdRadios){65535, ADAPTER_REAR, WIFI_READY, STA_UNKNOWN}, -1, SIM_SHARE_OFF, false);
     rootd_state_publish(0, -1, 0, unknown, -2, SIM_SHARE_OFF, false);
     rootd_state_publish(0, -1, 0, unknown, 2, SIM_SHARE_OFF, false);
     rootd_state_publish(0, -1, 0, unknown, -1, (SimShareState)-2, false);
@@ -104,7 +105,14 @@ int main(void) {
     rootd_state_open(); // restart after interruption during a request
     CHECK(rootd_state_previous(&bt, &hotspot) && bt == 1 && hotspot == 0);
     check_state(1, 0, 0, unknown, -1, SIM_SHARE_OFF);
-    const RootdRadios unclassified = {0, ADAPTER_UNKNOWN, WIFI_READY};
+    const RootdRadios unclassified = {0, ADAPTER_UNKNOWN, WIFI_READY, STA_UNKNOWN};
+    RootdRadios dual = unclassified;
+    for (WifiStation st = STA_DOWN; st <= STA_READY; ++st) {
+        dual.station = st;
+        rootd_state_publish(1, 1, 0, dual, -1, SIM_SHARE_OFF, false);
+        check_state(1, 1, 0, dual, -1, SIM_SHARE_OFF);
+    }
+    check_contents(open(PATH, O_RDONLY), "v6 1 1 0 0 0 3 -1 0 0 3\n");
     // Replacing a live sharing state alone must be visible to the settings page.
     SimShareState states[] = {SIM_SHARE_OFF, SIM_SHARE_WAIT_CELL, SIM_SHARE_ERROR, SIM_SHARE_ACTIVE};
     for (size_t i = 0; i < sizeof states / sizeof states[0]; ++i) {
@@ -162,7 +170,9 @@ int main(void) {
         "v4 1 0 0 12 1 0 1\n", "v4 1 0 0 12 1 0 1 -2\n", "v4 1 0 0 12 1 0 1 5\n",
         "v4 1 0 0 12 1 0 1 01\n", "v4 1 0 0 12 1 0 1 3\nextra", "v5 1 0 0 12 1 0 1 3\n",
         "v5 1 0 0 12 1 0 1 3 -1\n", "v5 1 0 0 12 1 0 1 3 2\n", "v5 1 0 0 12 1 0 1 3 01\n",
-        "v5 1 0 0 12 1 0 1 3 1 0\n", "v6 1 0 0 12 1 0 1 3 1\n"
+        "v5 1 0 0 12 1 0 1 3 1 0\n", "v6 1 0 0 12 1 0 1 3 1\n",
+        "v6 1 0 0 12 1 0 1 3 1 0\n", "v6 1 0 0 12 1 0 1 3 1 4\n",
+        "v6 1 0 0 12 1 0 1 3 1 2 extra\n"
     };
     for (size_t i = 0; i < sizeof invalid / sizeof invalid[0]; ++i) {
         fixture(PATH, invalid[i], 0444);
@@ -187,5 +197,5 @@ int main(void) {
     check_contents(open("sentinel", O_RDONLY), "v1 1 1 0\n");
     CHECK(unlink(PATH) == 0 && unlink("sentinel") == 0);
     CHECK(chdir("/") == 0 && rmdir(dir) == 0);
-    puts("PASS v1-v5 snapshots, radio probes, MFi, SIM sharing, atomic updates, restart and invalid records");
+    puts("PASS v1-v6 snapshots, station and AP, MFi, SIM sharing, atomic updates, restart and invalid records");
 }
