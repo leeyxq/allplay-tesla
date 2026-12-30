@@ -6,14 +6,18 @@
 #include <QtCore/QPointer>
 #include <QtCore/QVariant>
 #include <cstddef>
+#ifndef ALLPLAY_CARPLAY_ONLY
 #include <cmath>
+#endif
 #include <cstdio>
 #include <cstring>
+#ifndef ALLPLAY_CARPLAY_ONLY
 
 class RealDataValue;
 class BoolDataValue;
 extern RealDataValue GUI_audioVolume, GUI_navAudioVolume;
 extern BoolDataValue GUI_muteAudioRequest, GUI_muteNavVolume;
+#endif
 
 class SteeringWheelControlsManager {
 public:
@@ -37,6 +41,7 @@ constexpr unsigned buttonOffset[ButtonCount] = {
     ALLPLAY_BUTTON_MIDDLE_OFFSET, ALLPLAY_BUTTON_VOICE_OFFSET
 };
 constexpr unsigned volumeSourceOffset = ALLPLAY_VOLUME_SOURCE_OFFSET;
+#ifndef ALLPLAY_CARPLAY_ONLY
 
 // The native manager keeps the wheel's target and limits together. Leave
 // its scroll listener, count, native adjustVolume() and global NAV state alone.
@@ -50,6 +55,7 @@ constexpr unsigned targetOffset = ALLPLAY_VOLUME_TARGET_OFFSET;
 static_assert(targetOffset + offsetof(VolumeTarget, source) == volumeSourceOffset);
 // No trailing padding: only the fields assigned by updateVolumeSource().
 constexpr size_t targetBytes = offsetof(VolumeTarget, source) + sizeof(int);
+#endif
 
 QObject *listener(QObject *manager, Button button) {
     auto *member = reinterpret_cast<unsigned char *>(manager) + buttonOffset[button];
@@ -94,7 +100,9 @@ class SteeringControls final : public QObject {
     QPointer<QObject> manager, voice;
     QPointer<QObject> buttons[ButtonCount];
     int captured = 0;
+#ifndef ALLPLAY_CARPLAY_ONLY
     bool promptSelected = false;
+#endif
     PhoneState phone = PhoneState::None;
     enum class Hold { Ignore, Media, Phone };
     Hold hold[2] = {Hold::Ignore, Hold::Ignore};
@@ -214,6 +222,7 @@ class SteeringControls final : public QObject {
         if (siri && notify) send(opaque, WheelAction::Voice, false);
     }
 
+#ifndef ALLPLAY_CARPLAY_ONLY
     void restoreVolume() {
         if (!promptSelected) return;
         promptSelected = false;
@@ -222,11 +231,14 @@ class SteeringControls final : public QObject {
         if (manager) QMetaObject::invokeMethod(manager, "updateVolumeSource", Qt::DirectConnection);
     }
 
+#endif
     void restore(bool notify) {
         phoneButtons = false;
         phone = PhoneState::None;
         hold[Top] = hold[Bottom] = Hold::Ignore;
+#ifndef ALLPLAY_CARPLAY_ONLY
         restoreVolume();
+#endif
         releaseVoice(notify);
         for (auto &button : buttons)
             if (button) QObject::disconnect(button, nullptr, this, nullptr);
@@ -320,6 +332,7 @@ public:
             if (intent == Hold::Phone) intent = Hold::Ignore;
     }
 
+#ifndef ALLPLAY_CARPLAY_ONLY
     void selectPrompt(bool playing) {
         if (!playing || !captured || !manager ||
             !zeroMode("GUI_steeringWheelControlsMode", "Normal")) {
@@ -352,6 +365,7 @@ public:
         QMetaObject::invokeMethod(manager, "volumeControlModeChanged", Qt::DirectConnection);
     }
 
+#endif
     void setConnected(bool active) {
         if (!active) {
             if (state == State::Idle) return;
@@ -395,11 +409,17 @@ QObject *installSteeringControls(QObject *parent, WheelSend send, void *opaque) 
 
 void setSteeringConnected(QObject *controls, bool connected, bool promptPlaying, PhoneState phone) {
     if (!controls) return;
+#ifdef ALLPLAY_CARPLAY_ONLY
+    // Keep navigation audio but leave the volume target entirely to QtCar.
+    (void)promptPlaying;
+#endif
     auto *wheel = static_cast<SteeringControls *>(controls);
     wheel->setConnected(connected);
     if (connected) {
         wheel->setPhone(phone);
+#ifndef ALLPLAY_CARPLAY_ONLY
         wheel->selectPrompt(promptPlaying);
+#endif
     }
 }
 

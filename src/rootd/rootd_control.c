@@ -26,10 +26,10 @@ static char *receiver_path, *view_path;
 static pthread_mutex_t device_lock = PTHREAD_MUTEX_INITIALIZER;
 static DeviceCommand device;
 static PairCommand pairing;
-static time_t device_expires, pair_expires, va_expires, share_expires;
+static time_t device_expires, pair_expires, share_expires;
 static int usb_diagnostics = -1;
 static time_t usb_expires;
-static int va_block = -1, sim_share = -1;
+static int sim_share = -1;
 enum { COMMAND_SECONDS = 6 };
 static pid_t current;
 static time_t last_heartbeat;
@@ -271,19 +271,16 @@ static void receive_one(bool *confirmed) {
     }
     bool share = !strcmp(cmd, "sim-share on") || !strcmp(cmd, "sim-share off");
     bool usb = !strcmp(cmd, "usb-diagnostics on") || !strcmp(cmd, "usb-diagnostics off");
-    if (usb || share || !strcmp(cmd, "va-block on") || !strcmp(cmd, "va-block off")) {
+    if (usb || share) {
         if (cred.uid != 0 && !is_program(cred.pid, view_path)) return;
         // Do not apply a stale tap after a slow ConnMan operation.
         pthread_mutex_lock(&device_lock);
         if (usb) {
             usb_diagnostics = !strcmp(cmd, "usb-diagnostics on");
             usb_expires = seconds_now() + 3;
-        } else if (share) {
+        } else {
             sim_share = !strcmp(cmd, "sim-share on");
             share_expires = seconds_now() + 3;
-        } else {
-            va_block = !strcmp(cmd, "va-block on");
-            va_expires = seconds_now() + 3;
         }
         pthread_mutex_unlock(&device_lock);
         notify(wake);
@@ -370,14 +367,6 @@ int rootd_control_take_usb(void) {
     return value;
 }
 
-int rootd_control_take_va_block(void) {
-    pthread_mutex_lock(&device_lock);
-    int value = seconds_now() < va_expires ? va_block : -1;
-    va_block = -1;
-    pthread_mutex_unlock(&device_lock);
-    return value;
-}
-
 int rootd_control_take_sim_share(void) {
     pthread_mutex_lock(&device_lock);
     // A request to stop using cellular data must survive a busy main loop.
@@ -418,6 +407,5 @@ void rootd_control_stop(void) {
     atomic_store(&bluetooth, -1);
     atomic_store(&hotspot, -1);
     usb_diagnostics = -1;
-    va_block = -1;
     sim_share = -1;
 }

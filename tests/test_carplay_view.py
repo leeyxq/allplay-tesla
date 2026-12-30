@@ -247,35 +247,35 @@ def check_paired_devices(win, pixmap, left, offset, daemon, tmp, publish_switche
     wait_for(lambda: color(1030, 250) == 0xC7C9CD)
     assert advanced_track() == 0xFFFFFF
     click(1030, advanced_y())
-    publish_switches("1 0 0", "12 2 2", va_block=0)
+    publish_switches("1 0 0", "12 2 2", sim_share=0)
     wait_for(lambda: advanced_track() == 0xC7C9CD)
     assert not select.select([daemon], [], [], 0)[0]
 
     # Only confirmed state changes the track. Repeated taps while the
     # first request is pending must not queue a second command.
     click(1030, advanced_y())
-    assert daemon.recv(64) == b"va-block on\n"
+    assert daemon.recv(64) == b"sim-share on\n"
     click(1030, advanced_y())
-    publish_switches("1 1 0", "12 2 2", va_block=0)
+    publish_switches("1 1 0", "12 2 2", sim_share=0)
     wait_for(lambda: color(1030, 364) == 0x21B667)
     assert advanced_track() == 0xC7C9CD
     assert not select.select([daemon], [], [], 0)[0]
-    publish_switches("1 1 0", "12 2 2", va_block=1)
+    publish_switches("1 1 0", "12 2 2", sim_share=1)
     wait_for(lambda: advanced_track() == 0x21B667)
     click(1030, advanced_y())
-    assert daemon.recv(64) == b"va-block off\n"
-    publish_switches("1 0 0", "12 2 2", va_block=0)
+    assert daemon.recv(64) == b"sim-share off\n"
+    publish_switches("1 0 0", "12 2 2", sim_share=0)
     wait_for(lambda: advanced_track() == 0xC7C9CD)
     # A state change under the finger must not invert the new value.
     root_pointer(win, 4, 1030, advanced_y() + offset, left)
     x11.XSync(display, False)
-    publish_switches("1 0 0", "12 2 2", va_block=1)
+    publish_switches("1 0 0", "12 2 2", sim_share=1)
     wait_for(lambda: advanced_track() == 0x21B667)
     root_pointer(win, 5, 1030, advanced_y() + offset, left)
-    publish_switches("1 0 0", "12 2 2", va_block=-1)
+    publish_switches("1 0 0", "12 2 2", sim_share=-1)
     wait_for(lambda: advanced_track() == 0xFFFFFF)
     click(1030, advanced_y())
-    publish_switches("1 0 0", "12 2 2", va_block=1)
+    publish_switches("1 0 0", "12 2 2", sim_share=1)
     wait_for(lambda: advanced_track() == 0x21B667)
     assert not select.select([daemon], [], [], 0)[0]
     print("OK: advanced switch, legacy and unknown states, pending taps and external changes")
@@ -287,7 +287,7 @@ def check_paired_devices(win, pixmap, left, offset, daemon, tmp, publish_switche
     assert len(set(alice)) > 1
     # The hotspot is off. The blocked phone stays unavailable after it is on.
     click(800, first_y)
-    publish_switches("1 1 0", "12 2 2", va_block=1)
+    publish_switches("1 1 0", "12 2 2", sim_share=1)
     wait_for(lambda: color(740, first_y) == 0xE5F5EB)
     click(800, third_y)
     rows[0] = (first, iap, "家里的 iPhone" * 10)  # UTF-8 truncation must leave buttons usable.
@@ -325,17 +325,17 @@ def check_paired_devices(win, pixmap, left, offset, daemon, tmp, publish_switche
     click(next_x, devices_y)
     wait_for(lambda: name_pixels() == alice and advanced_track(1) == 0x21B667)
     # With one paired device both size switches are reachable before scrolling.
-    assert color(1030, advanced_y(1) + 160 + 18) == 0xC7C9CD
-    click(1030, advanced_y(1) + 240)
-    wait_for(lambda: color(1030, advanced_y(1) + 240 + 18) == 0xC7C9CD)
+    assert color(1030, advanced_y(1) + 80 + 18) == 0xC7C9CD
+    click(1030, advanced_y(1) + 160)
+    wait_for(lambda: color(1030, advanced_y(1) + 160 + 18) == 0xC7C9CD)
     assert advanced_track(1) == 0x21B667
     assert not select.select([daemon], [], [], 0)[0]
     click(1030, advanced_title_y(1))
     click(800, first_y)
     assert daemon.recv(128) == f"connect {adapter} {last}\n".encode()
     click(1030, advanced_y(1))
-    assert daemon.recv(64) == b"va-block off\n"
-    publish_switches("1 1 0", "12 2 2", va_block=0)
+    assert daemon.recv(64) == b"sim-share off\n"
+    publish_switches("1 1 0", "12 2 2", sim_share=0)
     wait_for(lambda: advanced_track(1) == 0xC7C9CD)
     rows[-1] = (last, iap | connecting, "Alice")
     publish(False)
@@ -381,8 +381,8 @@ def check_paired_devices(win, pixmap, left, offset, daemon, tmp, publish_switche
     wait_for(lambda: status_dot(second_y) == 0x4D796D)
     assert advanced_track() == 0xC7C9CD
     click(1030, advanced_y())
-    assert daemon.recv(64) == b"va-block on\n"
-    publish_switches("1 1 0", "12 2 2", va_block=1)
+    assert daemon.recv(64) == b"sim-share on\n"
+    publish_switches("1 1 0", "12 2 2", sim_share=1)
     wait_for(lambda: advanced_track() == 0x21B667)
     click(1000, first_y)
     wait_for(lambda: color(640, 570) == 0xC83535)
@@ -432,7 +432,7 @@ def check_paired_devices(win, pixmap, left, offset, daemon, tmp, publish_switche
     snapshot("pairing", adapter, found)
     rows.append((first, iap | active, "Alice"))
     publish(False)
-    publish_switches("1 0 0", "12 2 2", va_block=1)
+    publish_switches("1 0 0", "12 2 2", sim_share=1)
     wait_for(lambda: status_dot(first_y) == 0x18A058)
     wait_for(lambda: advanced_track(1) == 0x21B667)
     assert pair_color() == 0xF4F5F6
@@ -674,8 +674,8 @@ def check_mfi_warning(pixmap, tmp, offset):
 
 
 def check_sim_share(win, pixmap, left, tmp, native):
-    # On a 1020px display the standalone page reaches its limit after 40px.
-    y = 966 + 40 - (80 if native else 40)
+    # SIM sharing is now the first row. The standalone page fits without scrolling.
+    y = 886 + 40 - (80 if native else 0)
     off, on, white = 0xC7C9CD, 0x21B667, 0xFFFFFF
 
     def drag(start, end):
@@ -683,14 +683,19 @@ def check_sim_share(win, pixmap, left, tmp, native):
         root_pointer(win, 6, 500, end, left)
         root_pointer(win, 5, 500, end, left)
 
-    def publish(state, va=0):
+    def publish(state, bt=0):
         path = Path(tmp, "next")
-        path.write_text(f"v3 0 1 0 12 2 3 {va}\n" if state is None else
-                        f"v4 0 1 0 12 2 3 {va} {state}\n")
+        # A legacy v3 snapshot with OTA enabled still has no SIM state.
+        path.write_text(f"v3 {bt} 1 0 12 2 3 1\n" if state is None else
+                        f"v4 {bt} 1 0 12 2 3 -1 {state}\n")
         path.replace(Path(tmp, "state"))
 
     def track():
         return pixel(pixmap, 1030, y + 18)
+
+    def bluetooth_track():
+        # Wait for a separate field of the same state snapshot to repaint.
+        return pixel(pixmap, 1030, y - (886 - 250))
 
     def status():
         return pixel(pixmap, 808, y)
@@ -738,8 +743,8 @@ def check_sim_share(win, pixmap, left, tmp, native):
         tap()
         assert daemon.recv(64) == b"sim-share on\n"
         tap()
-        publish(0, va=1)
-        wait_for(lambda: pixel(pixmap, 1030, y - 80 + 18) == on)
+        publish(0, bt=1)
+        wait_for(lambda: bluetooth_track() == on)
         assert track() == off and not select.select([daemon, info], [], [], 0)[0]
         Path(tmp, "hotspot").unlink()
         publish(1)
@@ -761,8 +766,8 @@ def check_sim_share(win, pixmap, left, tmp, native):
             with info.accept()[0] as peer:
                 wait_for(lambda: not detail_ink(510, 51) and not detail_ink(820, 82))
                 peer.sendall(b"\xff" + packet[1:])  # Invalid UTF-8 must never reach Cairo.
-            publish(3, va=1)
-            wait_for(lambda: pixel(pixmap, 1030, y - 80 + 18) == on)
+            publish(3, bt=1)
+            wait_for(lambda: bluetooth_track() == on)
             assert not detail_ink(510, 51) and not detail_ink(820, 82)
             endpoint(6)
             with info.accept()[0] as peer:
@@ -782,8 +787,8 @@ def check_sim_share(win, pixmap, left, tmp, native):
         wait_for(lambda: status() == 0xD64545)
         tap()  # A configuration error must still allow turning sharing off.
         assert daemon.recv(64) == b"sim-share off\n"
-        publish(3, va=1)  # Recovery is not an acknowledgment of "off".
-        wait_for(lambda: pixel(pixmap, 1030, y - 80 + 18) == on)
+        publish(3, bt=1)  # Recovery is not an acknowledgment of "off".
+        wait_for(lambda: bluetooth_track() == on)
         if native:
             assert not detail_ink(510, 51)
         tap()
@@ -1057,13 +1062,13 @@ def check_settings(mode, name, height):
             check_sim_share(win, pixmap, left, tmp, native)
         check_mfi_warning(pixmap, tmp, offset)
         if timed:
-            def publish(values, details=None, *, va_block=None):
+            def publish(values, details=None, *, sim_share=None):
                 path = Path(tmp, "next")
-                if va_block is None:
+                if sim_share is None:
                     path.write_text(f"v1 {values}\n" if details is None else f"v2 {values} {details}\n")
                 else:
                     assert details is not None
-                    path.write_text(f"v3 {values} {details} {va_block}\n")
+                    path.write_text(f"v4 {values} {details} -1 {sim_share}\n")
                 path.replace(Path(tmp, "state"))
 
             # A daemon appears after the viewer. No subsequent video frames

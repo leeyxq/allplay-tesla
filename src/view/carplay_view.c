@@ -74,10 +74,11 @@ typedef struct {
     CarplayCodec codec;
     StatsHud hud;
     bool pacing_off;
+#ifndef ALLPLAY_CARPLAY_ONLY
     Atom layout_atom, request_atom, touch_atom, restore_atom, fixed_size_atom, geofence_atom;
-    Atom ota_atom, ota_status_atom;
-    int64_t next_ota_read;
-    unsigned long ota_report[3];
+#else
+    Atom layout_atom, request_atom, touch_atom, restore_atom, fixed_size_atom;
+#endif
     enum { NO_CONTROL, HANDLE, LOCK, EDGE } control;
     int start_x, start_y;
     int heartbeat;
@@ -510,39 +511,6 @@ static int64_t monotonic_ms(void) {
     return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
 }
 
-// The settings process and the host UI can have different views of /run.
-// Keep this independent of whether the advanced settings page is visible.
-static void publish_ota_switch(View *v, int *timeout) {
-    if (!v->ota_atom) return;
-    int64_t now = monotonic_ms();
-    if (now >= v->next_ota_read) {
-        RootdState s;
-        bool enabled = rootd_state_read(getenv("ALLPLAY_ROOTD_STATE"), &s) && s.va_block == 1;
-        // Keep the existing lease cadence for an opted-in setting. An
-        // inactive, hidden view only needs a slow configuration recheck.
-        v->next_ota_read = now + (enabled || v->mapped || v->settings.open ? 400 : 2000);
-        unsigned long report[] = {v->win, enabled, enabled ? allplay_boot_seconds() : 0};
-        if (memcmp(report, v->ota_report, sizeof report)) {
-            memcpy(v->ota_report, report, sizeof report);
-            XChangeProperty(v->d, DefaultRootWindow(v->d), v->ota_atom, XA_CARDINAL, 32,
-                            PropModeReplace, (unsigned char *)report, 3);
-        }
-    }
-    int wait = (int)(v->next_ota_read - now);
-    if (*timeout < 0 || wait < *timeout) *timeout = wait;
-}
-
-static void log_ota_status(View *v) {
-    unsigned long status[5];
-    static const char *const sources[] = {"unknown", "off", "rootd", "viewer"};
-    static const char *const buttons[] = {"native", "missing", "hidden", "visible"};
-    if (!allplay_read_cardinals(v->d, v->ota_status_atom, status, 5) ||
-        status[0] >= sizeof sources / sizeof *sources ||
-        status[3] >= sizeof buttons / sizeof *buttons) return;
-    fprintf(stderr, "[AllPlayOTA] source=%s icon=%d mandatory=%d button=%s prompt=%lu\n",
-            sources[status[0]], (int)status[1], (int)status[2], buttons[status[3]], status[4]);
-}
-
 // A toolbar press can prepare the phone before QtCar moves the view. If
 // the gesture is cancelled or QtCar refuses, restore the actual host area.
 static void cancel_swap(View *v) {
@@ -856,7 +824,9 @@ static bool settings_touch(View *v, int phase, long x, long y) {
         const bool fixed_size = v->settings.fixed_size;
         const bool auto_restore = v->settings.auto_restore;
         const unsigned seconds = v->settings.restore_seconds;
+#ifndef ALLPLAY_CARPLAY_ONLY
         const bool geofence = v->settings.geofence;
+#endif
         settings_activate(&v->settings, hit);
         if (v->fixed_size_atom && fixed_size != v->settings.fixed_size) {
             const unsigned long value = v->settings.fixed_size;
@@ -871,12 +841,14 @@ static bool settings_touch(View *v, int phase, long x, long y) {
                             32, PropModeReplace, (const unsigned char *)values, 2);
             XFlush(v->d);
         }
+#ifndef ALLPLAY_CARPLAY_ONLY
         if (v->geofence_atom && geofence != v->settings.geofence) {
             const unsigned long value = v->settings.geofence;
             XChangeProperty(v->d, DefaultRootWindow(v->d), v->geofence_atom, XA_CARDINAL,
                             32, PropModeReplace, (const unsigned char *)&value, 1);
             XFlush(v->d);
         }
+#endif
         update_overlay(v);
         if (!v->settings.open && (v->await_remap_frame || !v->allplay)) XClearWindow(v->d, v->win);
         present(v);
@@ -1072,7 +1044,6 @@ static int run(View *v, Atom close_atom, Atom protocols, Atom input) {
             case PropertyNotify:
                 if (v->dynamic && ev.xproperty.atom == v->layout_atom) read_layout(v, false);
                 if (v->qtcar_native && ev.xproperty.atom == v->layout_atom) read_native_layout(v, false);
-                if (v->ota_status_atom && ev.xproperty.atom == v->ota_status_atom) log_ota_status(v);
                 break;
             case Expose:
                 if (ev.xexpose.count == 0) present(v);
@@ -1249,7 +1220,6 @@ static int run(View *v, Atom close_atom, Atom protocols, Atom input) {
                 if (timeout < 0 || timeout > ms) timeout = ms;
             }
         }
-        publish_ota_switch(v, &timeout);
         XFlush(d);
 #ifdef ALLPLAY_PRESENT_CLOCK
         fds[2].fd = v->clock.connection ? xcb_get_file_descriptor(v->clock.connection) : -1;
@@ -1503,8 +1473,10 @@ int main(int argc, char **argv) {
         const AllPlayRestoreSettings restore = allplay_read_restore(d, v.restore_atom);
         v.settings.auto_restore = restore.enabled;
         v.settings.restore_seconds = restore.seconds;
+#ifndef ALLPLAY_CARPLAY_ONLY
         v.geofence_atom = XInternAtom(d, ALLPLAY_GEOFENCE_ATOM, False);
         v.settings.geofence = allplay_read_geofence(d, v.geofence_atom);
+#endif
     }
     XMapWindow(d, v.win);
     if (standalone || v.qtcar_native) {
@@ -1526,13 +1498,9 @@ int main(int argc, char **argv) {
         if (v.qtcar_native) {
             v.touch_atom = XInternAtom(d, ALLPLAY_TOUCH_ATOM, False);
             XSetSelectionOwner(d, v.touch_atom, v.win, CurrentTime);
-            v.ota_atom = XInternAtom(d, ALLPLAY_OTA_ATOM, False);
-            v.ota_status_atom = XInternAtom(d, ALLPLAY_OTA_STATUS_ATOM, False);
-            fputs("[AllPlayOTA] viewer ready, awaiting status bar\n", stderr);
             v.layout_atom = XInternAtom(d, ALLPLAY_LAYOUT_ATOM, False);
             v.request_atom = XInternAtom(d, ALLPLAY_REQUEST_ATOM, False);
             XSelectInput(d, RootWindow(d, screen), PropertyChangeMask);
-            XDeleteProperty(d, RootWindow(d, screen), v.ota_status_atom);
             read_native_layout(&v, true);
         }
     }

@@ -189,7 +189,6 @@ static bool refresh_switches(AllPlaySettings *s, long long now) {
     s->network = network;
     if (sync_confirmed(&s->usb, available ? access(ALLPLAY_USB_FLAG, F_OK) == 0 : -1, now))
         changed = true;
-    if (sync_confirmed(&s->va_block, available ? next.va_block : -1, now)) changed = true;
     if (sync_confirmed(&s->sim_share, available ? next.sim_share : SIM_SHARE_UNAVAILABLE, now))
         changed = true;
     if (available) {
@@ -252,7 +251,11 @@ static int hotspot_info_height(const AllPlaySettings *s) {
 }
 
 static int advanced_height(const AllPlaySettings *s) {
-    return ADVANCED_ROW_H * (s->native ? 7 : 2) + hotspot_info_height(s);
+#ifndef ALLPLAY_CARPLAY_ONLY
+    return ADVANCED_ROW_H * (s->native ? 6 : 1) + hotspot_info_height(s);
+#else
+    return ADVANCED_ROW_H * (s->native ? 5 : 1) + hotspot_info_height(s);
+#endif
 }
 
 // The original settings page defines the initial scale and top inset.
@@ -437,12 +440,11 @@ static SettingsAction width_action(unsigned flags) {
     return flags & ALLPLAY_CAN_EXPAND ? SETTINGS_EXPAND : SETTINGS_DISABLED;
 }
 
-static SettingsAction confirmed_action(const AllPlaySettings *s, bool sim) {
-    const ConfirmedSwitch *control = sim ? &s->sim_share : &s->va_block;
+static SettingsAction sim_action(const AllPlaySettings *s) {
+    const ConfirmedSwitch *control = &s->sim_share;
     if (control->state < 0 || control->wait_until) return SETTINGS_DISABLED;
     // A change between press and release invalidates the original gesture.
-    if (sim) return control->state ? SETTINGS_SIM_SHARE_OFF : SETTINGS_SIM_SHARE_ON;
-    return control->state ? SETTINGS_VA_BLOCK_OFF : SETTINGS_VA_BLOCK_ON;
+    return control->state ? SETTINGS_SIM_SHARE_OFF : SETTINGS_SIM_SHARE_ON;
 }
 
 static SettingsAction usb_action(const AllPlaySettings *s) {
@@ -452,13 +454,12 @@ static SettingsAction usb_action(const AllPlaySettings *s) {
 }
 
 static SettingsAction advanced_action(const AllPlaySettings *s, double x, double y) {
-    if (y < ADVANCED_ROW_H) return confirmed_action(s, false);
-    if (y < 2 * ADVANCED_ROW_H) return confirmed_action(s, true);
+    if (y < ADVANCED_ROW_H) return sim_action(s);
     y -= hotspot_info_height(s);
-    if (y < 2 * ADVANCED_ROW_H) return SETTINGS_DISABLED;
-    if (y < 3 * ADVANCED_ROW_H) return SETTINGS_FIXED_SIZE;
-    if (y < 4 * ADVANCED_ROW_H) return SETTINGS_AUTO_RESTORE;
-    if (y < 5 * ADVANCED_ROW_H) {
+    if (y < ADVANCED_ROW_H || !s->native) return SETTINGS_DISABLED;
+    if (y < 2 * ADVANCED_ROW_H) return SETTINGS_FIXED_SIZE;
+    if (y < 3 * ADVANCED_ROW_H) return SETTINGS_AUTO_RESTORE;
+    if (y < 4 * ADVANCED_ROW_H) {
         x -= DELAY_X;
         if (x >= -3*DELAY_STEP/2 && x < -DELAY_STEP/2 &&
             s->restore_seconds > ALLPLAY_RESTORE_MIN_SECONDS) return SETTINGS_DELAY_DECREASE;
@@ -466,8 +467,12 @@ static SettingsAction advanced_action(const AllPlaySettings *s, double x, double
             s->restore_seconds < ALLPLAY_RESTORE_MAX_SECONDS) return SETTINGS_DELAY_INCREASE;
         return SETTINGS_DISABLED;
     }
-    if (y < 6 * ADVANCED_ROW_H) return SETTINGS_GEOFENCE;
-    if (y < 7 * ADVANCED_ROW_H) return usb_action(s);
+#ifndef ALLPLAY_CARPLAY_ONLY
+    if (y < 5 * ADVANCED_ROW_H) return SETTINGS_GEOFENCE;
+    if (y < 6 * ADVANCED_ROW_H) return usb_action(s);
+#else
+    if (y < 5 * ADVANCED_ROW_H) return usb_action(s);
+#endif
     return SETTINGS_DISABLED;
 }
 
@@ -625,10 +630,12 @@ void settings_activate(AllPlaySettings *s, SettingsAction action) {
         if (action == SETTINGS_DELAY_INCREASE && s->restore_seconds < ALLPLAY_RESTORE_MAX_SECONDS)
             ++s->restore_seconds;
         break;
+#ifndef ALLPLAY_CARPLAY_ONLY
     case SETTINGS_GEOFENCE:
         if (!s->native || !s->open || searching(s) || s->confirm_id[0]) break;
         s->geofence = !s->geofence;
         break;
+#endif
     case SETTINGS_USB_ON:
     case SETTINGS_USB_OFF: {
         if (!s->open || searching(s) || s->confirm_id[0]) break;
@@ -641,18 +648,15 @@ void settings_activate(AllPlaySettings *s, SettingsAction action) {
         control->error = sent ? NULL : "发送失败，请重试";
         break;
     }
-    case SETTINGS_VA_BLOCK_ON:
-    case SETTINGS_VA_BLOCK_OFF:
     case SETTINGS_SIM_SHARE_ON:
     case SETTINGS_SIM_SHARE_OFF: {
         if (!s->open || searching(s) || s->confirm_id[0]) break;
         long long now = now_ms();
         refresh_switches(s, now);
-        bool sim = action == SETTINGS_SIM_SHARE_ON || action == SETTINGS_SIM_SHARE_OFF;
-        if (action != confirmed_action(s, sim)) break;
-        ConfirmedSwitch *control = sim ? &s->sim_share : &s->va_block;
-        bool sent = ask_allplay_rootd(sim ? "sim-share" : "va-block", control->state ? "off" : "on");
-        if (sim && sent) settings_clear_hotspot_info(s);
+        if (action != sim_action(s)) break;
+        ConfirmedSwitch *control = &s->sim_share;
+        bool sent = ask_allplay_rootd("sim-share", control->state ? "off" : "on");
+        if (sent) settings_clear_hotspot_info(s);
         control->wait_until = sent ? now + 3000 : 0;
         control->error = sent ? NULL : "发送失败，请重试";
         break;
@@ -1006,22 +1010,6 @@ static void draw_confirmed_switch(cairo_t *c, int y, const ConfirmedSwitch *cont
     draw_switch(c, y, control->state > 0);
 }
 
-static void draw_va_block(cairo_t *c, const AllPlaySettings *s, int y) {
-    begin_advanced_icon(c, y);
-    cairo_move_to(c, 0, -18);
-    cairo_line_to(c, 15, -12);
-    cairo_curve_to(c, 15, 3, 14, 11, 0, 19);
-    cairo_curve_to(c, -14, 11, -15, 3, -15, -12);
-    cairo_close_path(c);
-    cairo_move_to(c, -6, -1);
-    cairo_line_to(c, 6, -1);
-    cairo_stroke(c);
-    cairo_restore(c);
-    label(c, "屏蔽 OTA 更新", 188, y - 13, 30, true, INK);
-    label(c, "开启后还会关闭遥测强制升级和强制重启。", 188, y + 18, 21, false, SECONDARY);
-    draw_confirmed_switch(c, y, &s->va_block);
-}
-
 static void hotspot_detail(cairo_t *c, int y, const char *title, const char *value) {
     label(c, title, 188, y, 21, false, SECONDARY);
     // The preceding label selected the same typeface and size. Fit even
@@ -1072,6 +1060,7 @@ static void draw_sim_share(cairo_t *c, const AllPlaySettings *s, int y) {
     label(c, status, SWITCH_X - 206, y, 22, false, tint == FAILED ? FAILED : SECONDARY);
 }
 
+#ifndef ALLPLAY_CARPLAY_ONLY
 static void draw_geofence(cairo_t *c, const AllPlaySettings *s, int y) {
     begin_advanced_icon(c, y);
     cairo_arc(c, 0, -5, 12, 0, tau);
@@ -1086,6 +1075,7 @@ static void draw_geofence(cairo_t *c, const AllPlaySettings *s, int y) {
     label(c, "解除服务模式地理围栏", 188, y, 30, true, INK);
     draw_switch(c, y, s->geofence);
 }
+#endif
 
 static void draw_fixed_size(cairo_t *c, const AllPlaySettings *s, int y) {
     begin_advanced_icon(c, y);
@@ -1155,9 +1145,6 @@ static void advanced_settings(cairo_t *c, const AllPlaySettings *s) {
     color(c, SURFACE);
     carplay_rounded(c, PAGE_W/2, top + height/2, PAGE_W - 2*MARGIN, height, 28);
     cairo_fill(c);
-    draw_va_block(c, s, top + ADVANCED_ROW_H/2);
-    top += ADVANCED_ROW_H;
-    divider(c, top);
     draw_sim_share(c, s, top + ADVANCED_ROW_H/2);
     if (!s->native) return;
     top += ADVANCED_ROW_H + hotspot_info_height(s);
@@ -1171,9 +1158,11 @@ static void advanced_settings(cairo_t *c, const AllPlaySettings *s) {
     draw_restore_delay(c, s, top + ADVANCED_ROW_H/2);
     top += ADVANCED_ROW_H;
     divider(c, top);
+#ifndef ALLPLAY_CARPLAY_ONLY
     draw_geofence(c, s, top + ADVANCED_ROW_H/2);
     top += ADVANCED_ROW_H;
     divider(c, top);
+#endif
     int y = top + ADVANCED_ROW_H/2;
     label(c, "USB 自动诊断", 188, y - 13, 30, true, INK);
     label(c, "向可写 U 盘导出文件和日志，可能含个人信息。", 188, y + 18, 21, false, SECONDARY);

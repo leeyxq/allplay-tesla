@@ -4,7 +4,8 @@
 // format 32. The viewer requests an action, QtCar publishes the actual result.
 #define ALLPLAY_REQUEST_ATOM "_ALLPLAY_REQUEST_V1"  // pending actions, in order
 #define ALLPLAY_LAYOUT_ATOM  "_ALLPLAY_LAYOUT_V1"   // [width, height, flags]
-// The viewer relays the confirmed OTA switch, never a pending request.
+// Legacy OTA protocol for compatibility tests. Current viewers and plugins
+// neither publish nor act on these properties.
 #define ALLPLAY_OTA_ATOM "_ALLPLAY_OTA_V1"  // [viewer XID, enabled, boot seconds]
 #define ALLPLAY_OTA_STATUS_ATOM "_ALLPLAY_OTA_STATUS_V1" // [source, icon, mandatory, button, prompt]
 enum { ALLPLAY_OTA_UNKNOWN, ALLPLAY_OTA_OFF, ALLPLAY_OTA_ROOTD, ALLPLAY_OTA_VIEWER };

@@ -43,7 +43,6 @@ bool rootd_control_pair(PairCommand *out);
 int rootd_control_take(bool bluetooth);
 // Advanced switches wake the consumer without pausing radio reconnection.
 int rootd_control_take_usb(void);
-int rootd_control_take_va_block(void);
 int rootd_control_take_sim_share(void);
 unsigned rootd_control_pending(void); // bit 0 Bluetooth, bit 1 hotspot
 bool rootd_control_quiet(void); // short-lived hint, never a request to power down

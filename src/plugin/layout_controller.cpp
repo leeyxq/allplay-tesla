@@ -6,10 +6,10 @@
 #include "expand_trace.h"
 #include "driver_alerts.h"
 #include "qtcar_fcw.h"
-#include "staged_update.h"
+#ifndef ALLPLAY_CARPLAY_ONLY
 #include "geofence_filter.h"
 #include "qtcar_wifi_resume.h"
-#include "update_prompt.h"
+#endif
 #include <QtCore/QBasicTimer>
 #include <QtCore/QCoreApplication>
 #include <QtCore/QElapsedTimer>
@@ -83,7 +83,6 @@ public:
     bool voiceCardsVisible();
 };
 extern CenterDisplay *theCenterDisplay;
-extern DisplayView *theStatusBar;
 extern AppViewManagerCoriander *theAppViewManager;
 
 // Same read-only display value used by the QEMU adapter. No gear requests.
@@ -119,10 +118,12 @@ int integerValue(const char *key) {
     return value.userType() == qMetaTypeId<int>() ? value.toInt() : -1;
 }
 
+#ifndef ALLPLAY_CARPLAY_ONLY
 int booleanFlag(const char *key) {
     const QVariant value = readQtCarValue(key);
     return value.userType() == qMetaTypeId<bool>() ? int(value.toBool()) : -1;
 }
+#endif
 
 Gear currentGear(GearReadInfo &info) {
     // Keep the host checks short-circuited. Diagnostics must not query a
@@ -163,14 +164,11 @@ class LayoutController final : public QObject {
     DisplayView *contentView = nullptr;
     QPointer<QObject> camera;
     QList<QPointer<QObject>> blockers;
-    UpdatePromptSuppression updateSuppression;
-    StagedUpdateFilter stagedUpdate;
+#ifndef ALLPLAY_CARPLAY_ONLY
     GeofenceFilter geofence;
     WifiResumeFilter wifiResume;
-    QPointer<QObject> updatePrompt, hiddenPrompt, updateButton;
-    bool updateButtonHidden = false;
-    bool inspectPopups = false;
-    qint64 nextUpdateCheck = 0;
+    qint64 nextGeofenceCheck = 0;
+#endif
     bool watchingCamera = false, cameraVisible = false;
     long long cameraLastActive = 0;
     // Native maximize hides the status row in Park. Both gears use only
@@ -202,8 +200,9 @@ class LayoutController final : public QObject {
     bool applying = false, refreshAfterApply = false;
     Display *d = nullptr;
     Atom request, layout, lastLayout, restoreSettings, fixedSizeSetting;
-    Atom otaSwitch, otaStatus, geofenceSwitch, viewerSelection;
-    unsigned long lastOtaStatus[5] = {~0UL};
+#ifndef ALLPLAY_CARPLAY_ONLY
+    Atom geofenceSwitch;
+#endif
     QSize publishedSize;
     unsigned publishedFlags = 0;
     unsigned assistReturn = 0;
@@ -294,222 +293,20 @@ class LayoutController final : public QObject {
         std::fputs("AllPlay: restored missing launcher entry\n", stderr);
     }
 
-    static bool hasUpdateIcon(QObject *button, QObject *source) {
-        if (!button || !button->inherits("ButtonView") || !source) return false;
-        for (auto *child : button->children()) {
-            if (!child->inherits("StatusIcon")) continue;
-            auto *icon = reinterpret_cast<DisplayView *>(child);
-            if (icon->parentView() == reinterpret_cast<DisplayView *>(button) &&
-                icon->valueSource() == reinterpret_cast<DataValue *>(source))
-                return true;
-        }
-        return false;
-    }
-
-    QObject *findUpdateButton() {
-        // Search the live status bar first. The controls drawer has a
-        // separate update entry which must stay usable.
-        auto *bar = theStatusBar ? theStatusBar : theCenterDisplay;
-        auto *near = bar->getSubViewByUIMarkupName(QString::fromLatin1("StatusBarNearLayout"), true);
-        auto *parent = near ? near : bar;
-        auto *view = parent->getSubViewByUIMarkupName(
-            QString::fromLatin1("ScheduleStatusBarItem"), true);
-        auto *button = reinterpret_cast<QObject *>(view);
-        if (near && button && button->inherits("ButtonView") && view->parentView() == near)
-            return button;
-        auto *source = findQtCarValue(update_prompt::statusIcon);
-        if (hasUpdateIcon(button, source)) return button;
-        // The status item can be added before QtCar assigns its view name.
-        if (near)
-            for (auto *child : reinterpret_cast<QObject *>(near)->children())
-                if (hasUpdateIcon(child, source)) return child;
-        return nullptr;
-    }
-
-    void syncUpdateButton(int icon, bool hide) {
-        if (updateButton && theStatusBar && !nativeView(updateButton)->isChildOf(theStatusBar)) {
-            QObject::disconnect(updateButton, nullptr, this, nullptr);
-            updateButton = nullptr;
-        }
-        if (!updateButton) {
-            updateButtonHidden = false;
-            if (!hide) return;
-            updateButton = findUpdateButton();
-            if (!updateButton) return;
-            observe(updateButton, "visibleFlagChanged(DisplayView*)", 9);
-        }
-        auto *button = nativeView(updateButton);
-        if (hide) {
-            // Check the local visibility bit even while the bar is offscreen.
-            if (!button->isVisible(button)) return;
-            updateButtonHidden = true;
-            button->show(false);
-        } else if (updateButtonHidden) {
-            updateButtonHidden = false;
-            // Mirror the host's current visibility rule, not the old icon.
-            if (icon <= 0) return;
-#ifdef ALLPLAY_QTCAR_2026_2_11
-            if (qtcar_optional::readBool(center.data(), "isControlsPanelOpen()",
-                                         "controlsPanelOpen").value_or(false)) return;
-            if (!updateButton || nativeView(updateButton) != button) return;
-#else
-            if (theCenterDisplay->isControlsPanelOpen()) return;
-#endif
-            if (!button->isVisible(button)) button->show(true);
-        }
-    }
-
-    bool viewerBlocksUpdates() const {
-        unsigned long report[3];
-        return allplay_read_cardinals(d, otaSwitch, report, 3) && report[1] == 1 &&
-               update_prompt::freshViewer(report, XGetSelectionOwner(d, viewerSelection),
-                                          allplay_boot_seconds());
-    }
-
+#ifndef ALLPLAY_CARPLAY_ONLY
     bool geofenceEnabled() const {
         unsigned long enabled = 0;
         return allplay_read_cardinals(d, geofenceSwitch, &enabled, 1) && enabled == 1;
     }
 
-    int updateSource() const {
-#ifdef ALLPLAY_QTCAR_2026_2_11
-        // Only the viewer owns the settings snapshot on this host.
-        return viewerBlocksUpdates() ? ALLPLAY_OTA_VIEWER : ALLPLAY_OTA_UNKNOWN;
-#else
-        return update_prompt::switchSource([this] { return viewerBlocksUpdates(); });
-#endif
-    }
-
-    static bool isScheduler(QObject *popup) {
-        if (!popup || !update_prompt::matches(popup->metaObject()->className())) return false;
-        auto *view = reinterpret_cast<DisplayView *>(popup);
-        return view->getSubViewByUIMarkupName(QString::fromLatin1("InstallNowButton"), true) &&
-               view->getSubViewByUIMarkupName(QString::fromLatin1("ScheduleButton"), true) &&
-               popup->metaObject()->indexOfSlot("dismiss()") >= 0;
-    }
-
-    void watchUpdatePrompt(QObject *popup) {
-        const auto *type = popup->metaObject()->className();
-        if (std::strcmp(type, "PopupView") && !update_prompt::matches(type)) return;
-        const auto direct = Qt::ConnectionType(Qt::DirectConnection | Qt::UniqueConnection);
-        observe(popup, "viewNameChanged(DisplayView*,QString)", 10, direct);
-        observe(popup, "visibleFlagChanged(DisplayView*)", 10, direct);
-        // A reused popup might already have its final name and children.
-        if (update_prompt::matches(type)) hideSchedulerBeforePaint(popup);
-    }
-
-    // popupWillShow runs in the base constructor. UIML assigns the instance
-    // name after creating both buttons, before layout and the first paint.
-    void hideSchedulerBeforePaint(QObject *popup) {
-        if (!d || !window || !center || center.data() != reinterpret_cast<QObject *>(theCenterDisplay) ||
-            !isScheduler(popup) || (hiddenPrompt && hiddenPrompt != popup)) return;
-        auto *view = reinterpret_cast<DisplayView *>(popup);
-        if (!view->isVisible(view) || !reinterpret_cast<PopupView *>(popup)->isPopupActive() ||
-            !update_prompt::suppression(updateSource(), -1, booleanFlag(update_prompt::mandatory),
-                                        booleanFlag).prompt) return;
-        updatePrompt = popup;
-        if (hiddenPrompt != popup) {
-            hiddenPrompt = popup;
-            // QtCar registers its dismissal callback after template creation.
-            // Unwind the modal stack on the next turn, ahead of normal redraws.
-            QCoreApplication::postEvent(this, new QEvent(QEvent::User), Qt::HighEventPriority);
-        }
-        view->show(false);
-    }
-
-    void restoreHiddenPrompt() {
-        auto *popup = hiddenPrompt.data();
-        hiddenPrompt = nullptr;
-        if (popup && reinterpret_cast<PopupView *>(popup)->isPopupActive())
-            reinterpret_cast<DisplayView *>(popup)->show(true);
-    }
-
-    void customEvent(QEvent *event) override {
-        if (event->type() == QEvent::User && hiddenPrompt && window && !applying &&
-            !QCoreApplication::closingDown()) {
-            nextUpdateCheck = 0;
-            checkUpdatePrompt();
-        }
-    }
-
-    void reportUpdateStatus(int source, int icon, int required, update_prompt::Suppression suppress) {
-        unsigned long button = ALLPLAY_OTA_NATIVE;
-        if (suppress.status) {
-            auto *view = nativeView(updateButton);
-            button = !view ? ALLPLAY_OTA_MISSING :
-                     view->isVisible(view) ? ALLPLAY_OTA_VISIBLE : ALLPLAY_OTA_HIDDEN;
-        }
-        unsigned long report[] = {unsigned(source), unsigned(icon), unsigned(required),
-                                  button, suppress.prompt};
-        if (!std::memcmp(report, lastOtaStatus, sizeof report)) return;
-        std::memcpy(lastOtaStatus, report, sizeof report);
-        XChangeProperty(d, DefaultRootWindow(d), otaStatus, XA_CARDINAL, 32, PropModeReplace,
-                        reinterpret_cast<unsigned char *>(report), 5);
-        XFlush(d);
-    }
-
-    void checkUpdatePrompt() {
+    void checkGeofence() {
         const auto now = clock.elapsed();
-        if (now < nextUpdateCheck || !center ||
+        if (now < nextGeofenceCheck || !center ||
             center.data() != reinterpret_cast<QObject *>(theCenterDisplay)) return;
-        nextUpdateCheck = now + 250;
-        // Fallback for hosts without a name signal or with late-created buttons.
-        if (inspectPopups && !hiddenPrompt) {
-            inspectPopups = false;
-            for (const auto &entry : blockers)
-                if (entry && update_prompt::matches(entry->metaObject()->className()))
-                    updatePrompt = entry;
-        }
-        const int source = updateSource();
-        int icon = integerValue(update_prompt::statusIcon);
-        // Match ScheduleStatusBarItem::getIcon when the host has not yet
-        // published its derived index. An explicit no-icon (0) wins.
-        if (icon < 0 && booleanFlag(update_prompt::available) == 1) {
-            const int scheduled = booleanFlag(update_prompt::scheduled);
-            if (scheduled >= 0) icon = 1 + scheduled;
-        }
-        const int required = booleanFlag(update_prompt::mandatory);
-        const auto suppress = update_prompt::suppression(source, icon, required, booleanFlag);
-        QPointer<QObject> guard(this);
-        // Some hosts report all appointments through Scheduled alone.
-        const bool separateAutoSchedule = suppress.prompt && findQtCarValue(update_prompt::autoScheduled);
-        // A rescan can reset the reminder flag. Apply its policy afterwards.
-        stagedUpdate.sync(update_prompt::filterStaged(suppress, booleanFlag, separateAutoSchedule));
-        if (!guard || !center || center.data() != reinterpret_cast<QObject *>(theCenterDisplay)) return;
+        nextGeofenceCheck = now + 250;
         geofence.sync(geofenceEnabled());
-        // QtCar checks this flag before creating the automatic reminder.
-        updateSuppression.sync(suppress.prompt);
-        if (!guard || !center || center.data() != reinterpret_cast<QObject *>(theCenterDisplay)) return;
-        syncUpdateButton(icon, suppress.status);
-        if (!guard || !center) return;
-        reportUpdateStatus(source, icon, required, suppress);
-        if (!updatePrompt) return;
-
-        // A scheduler can already be open or be requested directly.
-        auto *popup = updatePrompt.data();
-        auto *view = nativeView(updatePrompt);
-        if (!view->parentView() || !reinterpret_cast<PopupView *>(popup)->isPopupActive()) {
-            hiddenPrompt = nullptr;
-            return;
-        }
-        if (!blockers.contains(popup)) blockers.append(popup);
-        if (!suppress.prompt || !isScheduler(popup)) {
-            restoreHiddenPrompt();
-            return;
-        }
-        updatePrompt = nullptr;
-        const bool invoked = QMetaObject::invokeMethod(popup, "dismiss", Qt::DirectConnection);
-        if (!guard) return;
-        // A slot can decline dismissal. Never leave an invisible modal dialog.
-        if (hiddenPrompt == popup && reinterpret_cast<PopupView *>(popup)->isPopupActive()) {
-            QObject::disconnect(popup, nullptr, this, nullptr);
-            restoreHiddenPrompt();
-            return;
-        }
-        if (hiddenPrompt == popup) hiddenPrompt = nullptr;
-        if (invoked) std::fputs("AllPlay: dismissed software update scheduler\n", stderr);
     }
-
+#endif
     bool bind() {
         // LoadPlugin precedes addAppView. Wait for the registered instance,
         // without attempting to discover or register the app again.
@@ -523,33 +320,16 @@ class LayoutController final : public QObject {
             deleteLater();
             return false;
         }
-        // An update may already be on screen when AllPlayView loads.
-        for (const char *id : {"SoftwareUpdateScheduler", "SoftwareUpdateSchedulerPopup"}) {
-            auto *existing = reinterpret_cast<QObject *>(theCenterDisplay->getSubViewByUIMarkupName(
-                QString::fromLatin1(id), true));
-            if (existing && update_prompt::matches(existing->metaObject()->className())) {
-                updatePrompt = existing;
-                break;
-            }
-        }
-        for (const char *key : {UpdatePromptSuppression::key, update_prompt::scheduled,
-                                update_prompt::mandatory, update_prompt::available,
-                                update_prompt::autoScheduled, update_prompt::installing,
-                                update_prompt::gatewayInstalling,
-                                update_prompt::mapUpdate, update_prompt::gameUpdate}) {
-            auto *value = findQtCarValue(key);
-            if (value && value->inherits("BoolDataValue"))
-                observe(value, "boolValueChanged(BoolDataValue*)", 9, Qt::AutoConnection);
-        }
-        auto *icon = findQtCarValue(update_prompt::statusIcon);
-        if (icon && icon->inherits("IntDataValue"))
-            observe(icon, "intValueChanged(IntDataValue*)", 9, Qt::AutoConnection);
         request = XInternAtom(d, ALLPLAY_REQUEST_ATOM, False);
         layout = XInternAtom(d, ALLPLAY_LAYOUT_ATOM, False);
-        otaSwitch = XInternAtom(d, ALLPLAY_OTA_ATOM, False);
-        otaStatus = XInternAtom(d, ALLPLAY_OTA_STATUS_ATOM, False);
+#ifdef ALLPLAY_CARPLAY_ONLY
+        // X11 can outlive QtCar. Discard only our transient toolbar requests,
+        // never an action from a previous QtCar session on the same display.
+        XDeleteProperty(d, DefaultRootWindow(d), request);
+#endif
+#ifndef ALLPLAY_CARPLAY_ONLY
         geofenceSwitch = XInternAtom(d, ALLPLAY_GEOFENCE_ATOM, False);
-        viewerSelection = XInternAtom(d, ALLPLAY_TOUCH_ATOM, False);
+#endif
         lastLayout = XInternAtom(d, ALLPLAY_LAST_LAYOUT_ATOM, False);
         restoreSettings = XInternAtom(d, ALLPLAY_RESTORE_ATOM, False);
         fixedSizeSetting = XInternAtom(d, ALLPLAY_FIXED_SIZE_ATOM, False);
@@ -906,9 +686,9 @@ class LayoutController final : public QObject {
             if (ev.type != PropertyNotify || ev.xproperty.window != DefaultRootWindow(d)) continue;
             if (ev.xproperty.atom == restoreSettings || ev.xproperty.atom == fixedSizeSetting)
                 preferencesChanged = true;
-            if (ev.xproperty.atom == otaStatus && ev.xproperty.state == PropertyDelete)
-                lastOtaStatus[0] = ~0UL; // Republish for a replacement viewer.
-            if (ev.xproperty.atom == geofenceSwitch) nextUpdateCheck = 0;
+#ifndef ALLPLAY_CARPLAY_ONLY
+            if (ev.xproperty.atom == geofenceSwitch) nextGeofenceCheck = 0;
+#endif
             if (ev.xproperty.atom == request && ev.xproperty.state == PropertyNewValue)
                 requestPending = true;
         }
@@ -935,10 +715,7 @@ class LayoutController final : public QObject {
                 refreshSoon();
             } else if (popup) {
                 if (!blockers.contains(popup)) blockers.append(popup);
-                inspectPopups = true;
-                nextUpdateCheck = 0;
                 refreshSoon();
-                watchUpdatePrompt(popup);
             }
         } else if (id == 1 && sender() == camera.data()) {
             dismissCamera();
@@ -961,12 +738,6 @@ class LayoutController final : public QObject {
             refreshSoon();
         } else if (id == 8) {
             if (presented) refreshSoon();
-        } else if (id == 9) {
-            updateSuppression.flagChanged(sender());
-            nextUpdateCheck = 0;
-            refreshSoon();
-        } else if (id == 10) {
-            hideSchedulerBeforePaint(sender());
         } else if (id == 11) {
             // Remember short pulses and clears even when Qt coalesces two
             // changes into one layout pass. Never resize inside the signal.
@@ -1080,15 +851,19 @@ class LayoutController final : public QObject {
         if (applying) return;
         if (!window || QCoreApplication::closingDown()) { deleteLater(); return; }
         const bool firstPass = !d;
+#ifndef ALLPLAY_CARPLAY_ONLY
         if (firstPass || event->timerId() == layoutTimerId) {
             const bool restoring = wifiResume.restoring();
             wifiResume.sync(restoring, restoring ? booleanFlag("LINK_wifiUserSelectedEnabled") : -1);
         }
+#endif
         if (firstPass && !bind()) return;
         QPointer<QObject> guard(this);
         applying = true;
-        checkUpdatePrompt();
+#ifndef ALLPLAY_CARPLAY_ONLY
+        checkGeofence();
         if (!guard) return;
+#endif
         if (!window || !center || !theAppViewManager || !theCenterDisplay) { deleteLater(); return; }
         if (!clusterNotifications && clock.elapsed() >= nextNotificationCheck) {
             clusterNotifications = findClusterNotifications(center);
@@ -1206,31 +981,24 @@ class LayoutController final : public QObject {
         }
     }
 public:
-    LayoutController(AppWindow *app, DisplayView *content, std::uintptr_t guiBase)
+    LayoutController(AppWindow *app, DisplayView *content, [[maybe_unused]] std::uintptr_t guiBase)
         : QObject(reinterpret_cast<QObject *>(content)),
           window(reinterpret_cast<QObject *>(app)),
           contentObject(reinterpret_cast<QObject *>(content)), contentView(content),
-          stagedUpdate(guiBase),
+#ifndef ALLPLAY_CARPLAY_ONLY
           geofence(guiBase),
           wifiResume(findWifiResumeMask(guiBase)),
+#endif
           inputs(installQtCarInputs(contentObject)) {
         clock.start();
         layoutTimerId = startTimer(100);
         refreshSoon();
     }
     ~LayoutController() override {
-        stagedUpdate.sync(false);
+#ifndef ALLPLAY_CARPLAY_ONLY
         geofence.sync(false);
+#endif
         if (!QCoreApplication::closingDown()) {
-            updateSuppression.sync(false);
-            if (hiddenPrompt) {
-                QObject::disconnect(hiddenPrompt, nullptr, this, nullptr);
-                restoreHiddenPrompt();
-            }
-            if (updateButton && center && center.data() == reinterpret_cast<QObject *>(theCenterDisplay)) {
-                QObject::disconnect(updateButton, nullptr, this, nullptr);
-                syncUpdateButton(integerValue(update_prompt::statusIcon), false);
-            }
             restoreCards();
         }
         delete requestNotifier;

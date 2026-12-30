@@ -36,6 +36,7 @@ static void stop(int sig) {
     stopping = 1;
 }
 
+#ifndef ALLPLAY_CARPLAY_ONLY
 struct volume {
     unsigned long long id;
     dev_t dev;
@@ -93,6 +94,8 @@ static void visit(int fd, const char *path, unsigned long long id, void *opaque)
             v->complete ? "complete" : "incomplete, will retry");
 }
 
+#endif
+
 static void visit_logs(int fd, const char *path, unsigned long long id, void *opaque) {
     (void)path;
     (void)id;
@@ -128,8 +131,8 @@ int main(int argc, char **argv) {
         perror("allplay-usb: lock");
         return 1;
     }
-    struct scan scan = {.root = open(SYSTEM_ROOT, O_RDONLY | O_CLOEXEC | O_DIRECTORY)};
-    if (scan.root < 0) { perror("allplay-usb: open system root"); return 1; }
+    int root = open(SYSTEM_ROOT, O_RDONLY | O_CLOEXEC | O_DIRECTORY);
+    if (root < 0) { perror("allplay-usb: open system root"); return 1; }
     if (background) {
         if (daemon(1, 0)) { perror("allplay-usb: daemon"); return 1; }
 #ifndef USB_WORKER_TEST
@@ -147,6 +150,11 @@ int main(int argc, char **argv) {
     signal(SIGINT, stop);
     if (!ftruncate(lock, 0)) dprintf(lock, "%ld\n", (long)getpid());
     fprintf(stderr, "allplay-usb: waiting for writable USB volumes\n");
+#ifdef ALLPLAY_CARPLAY_ONLY
+    // Diagnostics stay opt-in. Do not export firmware or Qt libraries.
+    log_loop(&root);
+#else
+    struct scan scan = {.root = root};
     pthread_t logs;
     bool threaded = pthread_create(&logs, NULL, log_loop, &scan.root) == 0;
     while (!stopping) {
@@ -162,7 +170,8 @@ int main(int argc, char **argv) {
         if (!stopping) sleep(scan_seconds);
     }
     if (threaded) pthread_join(logs, NULL);
-    close(scan.root);
+#endif
+    close(root);
     close(lock);
     return 0;
 }

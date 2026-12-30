@@ -1,9 +1,8 @@
 // allplay-rootd: privileged backend for the AllPlay settings page.
 //
 // carplay-view runs as the unprivileged tesla user.  It sends one datagram per
-// switch change to /run/allplay-rootd.sock; this daemon (started as root by
-// restart_media.sh) manages Bluetooth advertising, Wi-Fi SoftAP, optional
-// cellular sharing and a single-host resolution override.
+// switch change to /run/allplay-rootd.sock. The daemon manages Bluetooth
+// advertising, Wi-Fi SoftAP and optional cellular sharing.
 //
 // CarPlay Bluetooth advertising is the sequence verified on 200.11:
 //   1. select and power a BR/EDR controller and clear BlueZ's 180-second discoverable timeout
@@ -42,8 +41,6 @@
 #include "rootd_control.h"
 #include "rootd_power.h"
 #include "rootd_discovery.h"
-#include "rootd_domain.h"
-#include "rootd_rebootguard.h"
 #include "rootd_input_peers.h"
 #include "rootd_restore.h"
 #include "rootd_phones.h"
@@ -100,7 +97,9 @@ static struct {
 } front_mode;
 #endif
 static int bluetooth_log_fd = -1;
+#ifndef ALLPLAY_CARPLAY_ONLY
 static int wifi_resume_fd = -1;
+#endif
 static long long next_bluetooth_log;
 static AdapterRole required_adapter;
 static RootdRadios radios = {.hci = HCI_UNKNOWN};
@@ -127,7 +126,8 @@ static long long next_switch_check;
 static int actual_bt = -1, actual_hotspot = -1;
 
 static void publish_switches(int bluetooth, unsigned pending) {
-    rootd_state_publish(bluetooth, actual_hotspot, pending, radios, rootd_domain_status(), share_state,
+    // Preserve the wire format and report the legacy OTA switch as unavailable.
+    rootd_state_publish(bluetooth, actual_hotspot, pending, radios, -1, share_state,
                         rootd_mfi_missing());
 }
 
@@ -218,6 +218,7 @@ static int read_boolean(const char *dest, const char *path, const char *iface, c
 static bool read_property(const char *dest, const char *path, const char *iface,
                           const char *name, int type, void *out);
 
+#ifndef ALLPLAY_CARPLAY_ONLY
 // Arm the GUI before the first ToggleSap. The station preference belongs to
 // QtCar. Never issue a station power command here, including on timeout.
 static void wifi_resume_window(bool active) {
@@ -235,6 +236,9 @@ static void wifi_resume_window(bool active) {
         logmsg("resume: cannot publish Wi-Fi recovery window");
 }
 
+#else
+static void wifi_resume_window(bool active) { (void)active; }
+#endif
 static void radio_request(unsigned bit, bool on) {
     // A new switch command supersedes only that switch's automatic work.
     radio.repair &= ~bit;
@@ -2629,16 +2633,6 @@ static void qtcar_tick(void) {
 }
 #endif
 
-static void set_va_block(bool enabled) {
-    if (!rootd_domain_set(enabled))
-        logmsg("va-block %s failed: %s", enabled ? "on" : "off", strerror(errno));
-    else
-        logmsg("va-block %s", enabled ? "on" : "off");
-    if (!rootd_rebootguard_set(enabled))
-        logmsg("va-block reboot guard %s failed", enabled ? "on" : "off");
-    publish_switches(actual_bt, pending_switches());
-}
-
 static pid_t usb_pid;
 
 static void start_usb_diagnostics(void) {
@@ -2673,7 +2667,6 @@ static void reap_usb(void) {
 static void reset_optional(void) {
     if (usb_pid > 0) kill(usb_pid, SIGTERM);
     unlink(ALLPLAY_USB_FLAG);
-    if (!rootd_rebootguard_set(false)) logmsg("cannot restore original reboot task");
 }
 
 // The reader keeps consuming receiver heartbeats while ConnMan is busy.
@@ -2692,8 +2685,6 @@ static void apply_switches(void) {
         // Reprobe the live AP before enabling, even if the last poll was recent.
         next_switch_check = 0;
     }
-    int block = rootd_control_take_va_block();
-    if (block >= 0) set_va_block(block != 0);
     int bt = rootd_control_take(true);
     if (bt >= 0) {
 #ifndef ALLPLAY_HOSTED
@@ -2733,12 +2724,12 @@ static void apply_switches(void) {
 static int send_request(int argc, char **argv) {
     // allplay-rootd --request bluetooth on
     if (argc != 4 || (strcmp(argv[2], "bluetooth") && strcmp(argv[2], "hotspot") &&
-                      strcmp(argv[2], "va-block") && strcmp(argv[2], "sim-share")) ||
+                      strcmp(argv[2], "sim-share")) ||
         (strcmp(argv[3], "on") && strcmp(argv[3], "off"))) {
-        fputs("usage: allplay-rootd --request <bluetooth|hotspot|va-block|sim-share> <on|off>\n", stderr);
+        fputs("usage: allplay-rootd --request <bluetooth|hotspot|sim-share> <on|off>\n", stderr);
         return 2;
     }
-    if ((!strcmp(argv[2], "va-block") || !strcmp(argv[2], "sim-share")) && getuid() != 0) {
+    if (!strcmp(argv[2], "sim-share") && getuid() != 0) {
         fprintf(stderr, "allplay-rootd: %s requires root\n", argv[2]);
         return 1;
     }
@@ -2780,9 +2771,6 @@ static int serve(void) {
     sync_sharing(NULL); // Recover only our rules after an unclean exit.
 
     reset_optional();
-    // Clean up a mount left by a crash even if startup later fails.
-    if (!rootd_domain_set(false))
-        logmsg("va-block startup cleanup: %s", strerror(errno));
 
     int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
     if (fd < 0) {
@@ -2959,10 +2947,6 @@ static int serve(void) {
 #else
     bool restored = true;
 #endif
-    if (!rootd_domain_set(false)) {
-        logmsg("va-block shutdown cleanup: %s", strerror(errno));
-        restored = false;
-    }
     rootd_input_peers_close();
     rootd_state_close();
     withdraw_hotspot();
@@ -2999,8 +2983,7 @@ int main(int argc, char **argv) {
               "  allplay-rootd --check-front-firmware\n"
               "  allplay-rootd --request bluetooth on|off\n"
               "  allplay-rootd --request hotspot on|off\n"
-              "  allplay-rootd --request sim-share on|off  (root only)\n"
-              "  allplay-rootd --request va-block on|off  (va.tesla.cn, root only)\n", stderr);
+              "  allplay-rootd --request sim-share on|off  (root only)\n", stderr);
         return 0;
     }
     bool check = argc == 2 && !strcmp(argv[1], "--check-bluetooth");

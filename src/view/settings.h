@@ -18,11 +18,15 @@ typedef enum {
     SETTINGS_NONE, SETTINGS_OPEN, SETTINGS_BACK, SETTINGS_STATS, SETTINGS_BLUETOOTH,
     SETTINGS_HOTSPOT, SETTINGS_PREVIOUS, SETTINGS_NEXT,
     SETTINGS_EXPAND, SETTINGS_SHRINK, SETTINGS_DISABLED,
-    SETTINGS_KEEP, SETTINGS_CONFIRM, SETTINGS_VA_BLOCK_ON, SETTINGS_VA_BLOCK_OFF,
+    SETTINGS_KEEP, SETTINGS_CONFIRM,
     SETTINGS_SIM_SHARE_ON, SETTINGS_SIM_SHARE_OFF,
     SETTINGS_USB_ON, SETTINGS_USB_OFF,
     SETTINGS_FIXED_SIZE,
+#ifndef ALLPLAY_CARPLAY_ONLY
     SETTINGS_AUTO_RESTORE, SETTINGS_GEOFENCE, SETTINGS_DELAY_DECREASE, SETTINGS_DELAY_INCREASE,
+#else
+    SETTINGS_AUTO_RESTORE, SETTINGS_DELAY_DECREASE, SETTINGS_DELAY_INCREASE,
+#endif
     SETTINGS_SCROLL,
     // Each row has its own press/release target.
     SETTINGS_CONNECT, SETTINGS_FORGET = SETTINGS_CONNECT + SETTINGS_ROWS,
@@ -42,11 +46,15 @@ typedef struct {
 
 typedef struct {
     bool open, native, show_stats, status_page;
+#ifndef ALLPLAY_CARPLAY_ONLY
     bool fixed_size, auto_restore, geofence;
+#else
+    bool fixed_size, auto_restore;
+#endif
     unsigned restore_seconds;
     int scroll_y;
     SettingsSwitch bluetooth, hotspot;
-    ConfirmedSwitch va_block, sim_share, usb;
+    ConfirmedSwitch sim_share, usb;
     bool mfi_missing;
     RootdRadios radios;
     Hotspot network;

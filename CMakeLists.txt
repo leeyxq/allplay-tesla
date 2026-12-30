@@ -8,6 +8,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
 option(ALLPLAY_BUILD_PLUGIN "Build the Qt 4 AllPlayView module" ON)
+option(ALLPLAY_CARPLAY_ONLY "Use a host-registered CarPlay view without Qt/system modifications" OFF)
 option(BUILD_TESTING "Build unit tests and lab programs" OFF)
 
 find_package(PkgConfig REQUIRED)
@@ -32,7 +33,18 @@ if(ALLPLAY_QTCAR_PROFILE STREQUAL "2026.2.11" OR ALLPLAY_QTCAR_PROFILE STREQUAL 
     set(ALLPLAY_QTCAR_2026_2_11 ON)
     set(ALLPLAY_UI_PROFILE_DIR "${ALLPLAY_UI_PROFILE_DIR}/2026.2.11")
 endif()
-if(ALLPLAY_QTCAR_PROFILE STREQUAL "2026.2.11")
+if(ALLPLAY_CARPLAY_ONLY)
+    if(NOT ALLPLAY_QTCAR_PROFILE MATCHES "^(default|2026[.]2[.]11)$")
+        message(FATAL_ERROR "CarPlay-only requires default or 2026.2.11, without a launcher")
+    endif()
+    # Qt and Bluetooth belong to the host. Do not install a launcher or a
+    # cleanup script, including on the first run after another tool was used.
+    set(ALLPLAY_HOSTED ON)
+    add_compile_definitions(ALLPLAY_CARPLAY_ONLY)
+    install(FILES "${ALLPLAY_UI_PROFILE_DIR}/qtcar.buildids"
+                  "${ALLPLAY_UI_PROFILE_DIR}/qtcar.layout" DESTINATION compatibility)
+    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/CARPLAY_ONLY.md" LICENSE DESTINATION .)
+elseif(ALLPLAY_QTCAR_PROFILE STREQUAL "2026.2.11")
     # The host supplies the app registration and BlueZ. Only build the
     # display module and runtime services, without a system launcher.
     set(ALLPLAY_HOSTED ON)
@@ -54,8 +66,6 @@ elseif(ALLPLAY_QTCAR_PROFILE STREQUAL "default")
 else()
     message(FATAL_ERROR "Unknown ALLPLAY_QTCAR_PROFILE: ${ALLPLAY_QTCAR_PROFILE}")
 endif()
-
-install(FILES "${CMAKE_CURRENT_LIST_DIR}/special/legacy/PROC_ICE_X_REBOOT.py" DESTINATION .)
 
 add_subdirectory(core)
 add_subdirectory(src)

@@ -16,11 +16,13 @@ include("${PROJECT_SOURCE_DIR}/cmake/QtCarLayout.cmake")
 include("${PROJECT_SOURCE_DIR}/cmake/QtCarBuildIds.cmake")
 
 # Qt symbols are resolved by the host at load time.
-add_library(AllPlayView MODULE carplay_qtcar.cpp layout_controller.cpp staged_update.cpp qtcar_update_checks.cpp
-    geofence_filter.cpp qtcar_geofence.cpp
-    qtcar_wifi_resume.cpp ../common/radio_snapshot.c
+add_library(AllPlayView MODULE carplay_qtcar.cpp layout_controller.cpp
     qtcar_layers.cpp qtcar_inputs.cpp qtcar_values.cpp steering_controls.cpp
     ../common/vehicle_link.cpp ../common/vehicle_bus.cpp)
+if(NOT ALLPLAY_CARPLAY_ONLY)
+    target_sources(AllPlayView PRIVATE geofence_filter.cpp qtcar_geofence.cpp
+        qtcar_wifi_resume.cpp ../common/radio_snapshot.c)
+endif()
 target_include_directories(AllPlayView PRIVATE ../common)
 target_include_directories(AllPlayView SYSTEM PRIVATE "${QT4_INCLUDE}" "${QT4_INCLUDE}/QtCore")
 target_compile_definitions(AllPlayView PRIVATE ALLPLAY_QTCAR_NATIVE DEVICES_VIEW_ONLY)
@@ -49,7 +51,7 @@ install(FILES "${ALLPLAY_ICON_PNG}" DESTINATION "${app_dir}" RENAME allplay.png)
 
 if(ALLPLAY_HOSTED)
     if(NOT ALLPLAY_QT_VERSION STREQUAL "4.8.7")
-        message(FATAL_ERROR "The 2026.2.11 adapter requires Qt 4.8.7")
+        message(FATAL_ERROR "The hosted adapter requires Qt 4.8.7")
     endif()
     return()
 endif()

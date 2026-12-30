@@ -202,7 +202,6 @@ int main(void) {
     submit(sender, "rx inputs waiting");
     CHECK(!rootd_control_device(&command) && !rootd_control_pending() && !atomic_load(&pauses));
     CHECK(!rootd_control_pair(&pairing) && pairing.action == PAIR_NONE);
-    CHECK(rootd_control_take_va_block() == -1);
     CHECK(rootd_control_take_sim_share() == -1);
 
     CHECK(rootd_control_take_usb() == -1);
@@ -212,10 +211,8 @@ int main(void) {
     CHECK(take_wake(wake) == 1 && rootd_control_take_usb() == 0);
     CHECK(rootd_control_take_usb() == -1);
 
-    // Advanced switches are independent of Bluetooth and hotspot readiness.
+    // A legacy OTA request must not wake the daemon or consume the next command.
     submit(sender, "va-block on\n");
-    CHECK(take_wake(wake) == 1 && !rootd_control_pending() && !atomic_load(&pauses));
-    CHECK(rootd_control_take_va_block() == 1 && rootd_control_take_va_block() == -1);
     submit(sender, "sim-share on\n");
     CHECK(take_wake(wake) == 1 && !rootd_control_pending() && !atomic_load(&pauses));
     CHECK(rootd_control_take_sim_share() == 1 && rootd_control_take_sim_share() == -1);
@@ -234,11 +231,10 @@ int main(void) {
     submit(sender, "rx active");
     wait_beats(131, RX_ACTIVE);
     CHECK(atomic_load(&confirmations) == 1);
-    CHECK(take_wake(wake) == 8 && atomic_load(&pauses) == 4);
+    CHECK(take_wake(wake) == 6 && atomic_load(&pauses) == 4);
     CHECK(rootd_control_pending() == 3 && rootd_control_take(true) == 0);
     CHECK(rootd_control_pending() == 2 && rootd_control_take(false) == 1);
     CHECK(!rootd_control_pending() && rootd_control_take(false) == -1);
-    CHECK(rootd_control_take_va_block() == 0 && rootd_control_take_va_block() == -1);
     CHECK(rootd_control_take_sim_share() == 0 && rootd_control_take_sim_share() == -1);
     submit(sender, "rx stopped");
     submit(sender, "rx inputs ready");
@@ -251,7 +247,7 @@ int main(void) {
     wait_beats(134, RX_ACTIVE);
     CHECK(atomic_load(&live_pid) == getpid());
     CHECK(atomic_load(&confirmations) == 1);
-    CHECK(take_wake(wake) == 3);
+    CHECK(take_wake(wake) == 2);
 
     // While the receiver lease runs out, simulate two slow main-loop turns.
     // Enabling sharing expires after three seconds, disabling it never does.
@@ -263,7 +259,6 @@ int main(void) {
     CHECK(rootd_control_take_sim_share() == 0);
     for (int i = 0; i < 100 && atomic_load(&live_pid); ++i) usleep(20000);
     CHECK(!atomic_load(&live_pid));
-    CHECK(rootd_control_take_va_block() == -1);
     CHECK(!rootd_control_pair(&pairing) && pairing.action == PAIR_NONE);
     submit(sender, "rx inputs ready");
     submit(sender, "rx stopped");
@@ -320,14 +315,12 @@ int main(void) {
     submit(sender, "bluetooth on");
     CHECK(take_wake(wake) == 1 && rootd_control_pending() == 1);
     submit(sender, "va-block on");
-    CHECK(take_wake(wake) == 1 && rootd_control_pending() == 1);
     submit(sender, "sim-share on");
     CHECK(take_wake(wake) == 1 && rootd_control_pending() == 1);
     rootd_control_stop();
     rootd_control_stop();
     CHECK(fcntl(wake, F_GETFD) == -1 && errno == EBADF);
     CHECK(fcntl(fd, F_GETFD) >= 0 && !rootd_control_pending() && !rootd_control_device(&command));
-    CHECK(rootd_control_take_va_block() == -1);
     CHECK(rootd_control_take_sim_share() == -1);
     CHECK(!rootd_control_pair(&pairing));
 
@@ -370,10 +363,9 @@ int main(void) {
     submit(sender, "usb-diagnostics on");
     submit(sender, "rx idle");
     wait_beats(previous + 1, RX_IDLE);
-    CHECK(rootd_control_take_va_block() == (getuid() == 0 ? 1 : -1));
     CHECK(rootd_control_take_sim_share() == (getuid() == 0 ? 1 : -1));
     CHECK(rootd_control_take_usb() == (getuid() == 0 ? 1 : -1));
-    if (getuid() == 0) CHECK(take_wake(wake) == 3);
+    if (getuid() == 0) CHECK(take_wake(wake) == 2);
     else {
         struct pollfd p = {wake, POLLIN, 0};
         CHECK(poll(&p, 1, 0) == 0);
@@ -399,7 +391,6 @@ int main(void) {
         }
         struct pollfd p = {wake, POLLIN, 0};
         CHECK(poll(&p, 1, 25) == 0 && !rootd_control_device(&command) && !rootd_control_pair(&pairing));
-        CHECK(rootd_control_take_va_block() == -1);
         CHECK(rootd_control_take_sim_share() == -1);
         rootd_control_stop();
         CHECK(atomic_load(&beats) == previous + 1 && atomic_load(&pauses) == pauses_before);

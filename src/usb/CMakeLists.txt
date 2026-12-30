@@ -1,6 +1,9 @@
 # The diagnostic task must run even on a firmware that lacks rootd's libraries.
-add_library(usb-export STATIC usb_export.c usb_info.c usb_source.c
+add_library(usb-export STATIC usb_source.c
     usb_output.c usb_logs.c usb_bluetooth.c)
+if(NOT ALLPLAY_CARPLAY_ONLY)
+    target_sources(usb-export PRIVATE usb_export.c usb_info.c)
+endif()
 target_include_directories(usb-export PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}"
     PRIVATE ../common "${OPENSSL_INCLUDE_DIR}")
 target_link_libraries(usb-export PRIVATE adapter_address)

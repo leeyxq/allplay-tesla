@@ -252,7 +252,7 @@ public:
             else if (!std::strcmp(key, "GUI_softwareUpdateDuration") ||
                      !std::strcmp(key, "GUI_softwareUpdateProgram"))
                 numbers.push_back(new(storage) IntDataValue(id, force_int(1), false, 0));
-            else if (!std::strcmp(key, allplay::UpdatePromptSuppression::key) ||
+            else if (!std::strcmp(key, "GUI_suppressSoftwareUpdatePopup") ||
                      !std::strcmp(key, "GUI_softwareUpdateScheduled") ||
                      !std::strcmp(key, "GUI_softwareUpdateAutoScheduled") ||
                      !std::strcmp(key, "GUI_softwareUpdateInProgress") ||
@@ -606,81 +606,32 @@ static void checkScheduler(DisplayView *center, Display *display, Window source)
     const auto gadget = marker("gadget-updater", "map=true\n");
     manager->checkForStagedIndicatorFile();
     require(available() && !map(), "native staged software before relay");
-    auto *device = reinterpret_cast<DisplayDevice *>(center);
-    const QPoint point(1040, 480);
-    auto *target = device->viewAtPoint(point);
-    require(target, "touch target before scheduler");
-    auto *library = UIMarkupLibrary::instance();
-    library->loadToLibrary("../assets/uiml/software_update.uiml", nullptr);
+    // An old viewer can still publish the obsolete OTA property. Native
+    // reminder, version query and staged-file behavior must stay untouched.
     const Atom atom = XInternAtom(display, ALLPLAY_OTA_ATOM, False);
     const Window root = DefaultRootWindow(display);
     unsigned long report[] = {source, 1, allplay_boot_seconds()};
     XChangeProperty(display, root, atom, XA_CARDINAL, 32, PropModeReplace,
                     reinterpret_cast<unsigned char *>(report), 3);
     XSync(display, False);
-    auto *view = library->createInstanceFromTemplate("SoftwareUpdateScheduler",
-        "SoftwareUpdateSchedulerPopup", center, UIMarkupLibrary::ViewInstanceFromTemplateBehavior(1));
-    QPointer<QObject> guard(reinterpret_cast<QObject *>(view));
-    auto *popup = reinterpret_cast<PopupView *>(view);
-    // Do not process events until both assertions have sampled the first frame.
-    require(guard && popup->isPopupActive() && !view->isVisible(view), "scheduler before first paint");
-    view->show(true);
-    require(!view->isVisible(view), "scheduler re-show before first paint");
-    QCoreApplication::processEvents();
-    require(!guard || !popup->isPopupActive(), "scheduler released native popup stack");
-    require(device->viewAtPoint(point) == target, "scheduler restored touch target");
-    require(!available() && map(), "hidden software continues to the staged map");
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < 550) {
+        QCoreApplication::processEvents();
+        usleep(10000);
+    }
+    const auto flag = allplay::readQtCarValue("GUI_suppressSoftwareUpdatePopup");
+    require(flag.userType() == qMetaTypeId<bool>() && !flag.toBool(), "native update reminders unchanged");
+    manager->checkForStagedIndicatorFile();
+    require(available() && !map(), "native software query after legacy viewer report");
     require(QFile::exists(zen) && QFile::exists(gadget), "preserved markers");
-    require(QFile::remove(gadget), "remove fixture map");
-    manager->startupChecks();
-    require(!available() && !map(), "automatic startup scan in first spool");
-    require(QFile::rename(zen, gadget), "move fixture to second spool");
-    manager->stagedFolderChanged();
-    require(!available() && !map(), "automatic staged scan in second spool");
     panel.onAboutControlsPanelShown();
-    panel.onAboutControlsPanelShown();
-    require(panel.requests == 1 && panel.refreshes == 3 && !panel.checking->isVisible(panel.checking),
-            "skip repeated queries, still refresh installed version");
-    auto waitFor = [](auto ready) {
-        QElapsedTimer wait;
-        wait.start();
-        while (!ready() && wait.elapsed() < 1200) {
-            usleep(10000);
-            QCoreApplication::processEvents();
-        }
-        return ready();
-    };
-    XDeleteProperty(display, root, atom);
-    XSync(display, False);
-    require(waitFor(available) && !map(), "native staged software restored when relay stops");
-    panel.onAboutControlsPanelShown();
-    require(panel.requests == 2 && panel.refreshes == 4, "native version query restored");
-
-    // Replace the update during suppression. A stale relay must restore
-    // the new file's type, not the cached software flag.
-    report[2] = allplay_boot_seconds();
-    XChangeProperty(display, root, atom, XA_CARDINAL, 32, PropModeReplace,
-                    reinterpret_cast<unsigned char *>(report), 3);
-    XSync(display, False);
-    require(waitFor([&] { return !available(); }), "filter enabled again");
-    QFile replacement(gadget);
-    require(replacement.open(QIODevice::WriteOnly) && replacement.write("map=true\n") == 9,
-            "replace hidden software with map");
-    replacement.close();
-    report[2] -= 3;
-    XChangeProperty(display, root, atom, XA_CARDINAL, 32, PropModeReplace,
-                    reinterpret_cast<unsigned char *>(report), 3);
-    XSync(display, False);
-    require(waitFor(map) && !available(), "expired relay rescanned current marker");
-    panel.onAboutControlsPanelShown();
-    require(panel.requests == 3 && panel.refreshes == 5, "expired relay restores automatic query");
+    require(panel.requests == 2 && panel.refreshes == 2, "native version query unchanged");
     panel.download->~DisplayView();
     panel.checking->~DisplayView();
     XDeleteProperty(display, root, atom);
     XSync(display, False);
-    std::fputs("PASS software page automatic version query filtered and restored\n", stderr);
-    std::fputs("PASS startup and folder-change scans filtered, map preserved and native scan restored\n", stderr);
-    std::fputs("PASS update scheduler hidden before layout returns and dismissed afterwards\n", stderr);
+    std::fputs("PASS legacy OTA report ignored, native updates unchanged\n", stderr);
 }
 
 static void exercise(Window source, const QString &scenario) {
@@ -700,24 +651,6 @@ static void exercise(Window source, const QString &scenario) {
         night->~BoolDataValue();
     }
     // Use the host's actual reminder flag with no updater or vehicle.
-    // A second view must not undo the suppression it found on entry.
-    {
-        using allplay::UpdatePromptSuppression;
-        auto suppressed = [] {
-            const auto value = allplay::readQtCarValue(UpdatePromptSuppression::key);
-            require(value.userType() == qMetaTypeId<bool>(), "update reminder flag");
-            return value.toBool();
-        };
-        UpdatePromptSuppression first, second;
-        require(!suppressed(), "initial update reminder");
-        first.sync(true);
-        require(suppressed(), "suppress update reminder");
-        second.sync(true);
-        second.sync(false);
-        require(suppressed(), "preserve existing suppression");
-        first.sync(false);
-        require(!suppressed(), "restore update reminder");
-    }
     // No live samples. The typed reader must recognize each host enum
     // and preserve the initial invalid state instead of inventing a level.
     auto checkIndicator = [](const char *key, const char *type) {

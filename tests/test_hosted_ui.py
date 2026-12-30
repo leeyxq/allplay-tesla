@@ -37,8 +37,8 @@ def check(plugin, backend, full=False):
     if b"ShiftStateDataValueChanged(ShiftStateDataValue*)\x00" not in data:
         raise SystemExit(f"{plugin} lacks the typed shift signal lookup")
     for name in OTA_CHECKS:
-        if name.encode() not in data:
-            raise SystemExit(f"{plugin} lacks the dynamic OTA lookup for {name}")
+        if name.encode() in data:
+            raise SystemExit(f"{plugin} still contains the OTA lookup for {name}")
     for library, build_id in HOST_IDS.items():
         if build_id not in data:
             raise SystemExit(f"{plugin} lacks the 2026.2.11 {library} Build ID")

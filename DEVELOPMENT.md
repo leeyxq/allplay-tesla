@@ -480,71 +480,13 @@ BCM4359 验收时，`iw dev allplayap0 station dump` 可能为空。用 `wl -i a
 
 在测试构建目录执行 `ctest -R 'rootd-(sim-share|control|state|firewall)' --output-on-failure` 可验证规则范围、故障回滚和状态协议。设置页测试见 [test_carplay_view.py](tests/test_carplay_view.py)，使用模拟热点信息。
 
-### 屏蔽 OTA 更新和安装预约弹窗
+### OTA 与 RootSSH 的分工
 
-[rootd](src/rootd/allplay_rootd.c) 启动时清理残留挂载，默认关闭 OTA 屏蔽。用户在高级功能中开启后仅对本次 rootd 会话生效。
+AllPlay 不再提供 OTA 屏蔽开关。插件不接管更新弹窗、图标、版本查询或已下载更新的扫描。显示端不再发送或读取 OTA 属性。旧版显示端发送的 `va-block` 命令由后台忽略，命令行也不再接受这一请求。
 
-更新包已下载时，车机仍可自行弹出安装预约窗口。[AllPlayView](src/plugin/layout_controller.cpp) 绑定中控屏后通过 X11 的 `_ALLPLAY_OTA_V1` 读取 [carplay-view](src/view/carplay_view.c) 转发到 [rootd 状态快照](src/rootd/rootd_state.c) 的开关状态，无需连接手机或保持 AllPlay 在前台。固件的 QtCar AppArmor profile 不允许插件读取 `/run/allplay-rootd.state`，所以插件只使用这条回退通道，不再直接读取快照，避免定时探测触发 AppArmor DENIED 审计。显示进程每 400 毫秒重新读取快照，只在确认 `va_block` 为 1 时提供带时间戳的开启状态。插件核对窗口是否仍持有触摸选择权，并忽略超过 2 秒的时间戳；未收到状态或状态过期时按未知处理，不屏蔽弹窗。只有该转发确认开启，且 QtCar 确认未预约、允许关闭时才屏蔽弹窗。这个通道只影响界面，不向后台发送开关命令。
+为了兼容原有状态快照，后台保留 `va_block` 字段位置并固定报告不可用（`-1`）。蓝牙、热点、SIM 共享和 MFi 状态仍按原格式传递。设置页第一项高级功能为 SIM 共享。
 
-在 CN 2026.26.200.11 和 2026.2.11 上，`SoftwareUpdateManager::checkForStagedIndicatorFile()` 返回 `void`。[普通更新过滤](src/plugin/staged_update.cpp) 作用于它两次调用的 `checkSentinelFileName(std::string)`。保留原厂解析，只把返回值 `1` 转为 `0`。这样 `zen-updater` 的普通更新被隐藏后，QtCar 仍会继续检查 `gadget-updater`。地图更新 `2` 和其他返回值保持原样。插件不修改安装包、标志文件、安装计划或自动更新偏好。
-
-过滤仅在开关有效、允许关闭、未预约、软件和网关均未处于安装过程中时启用。两个版本都要求 `GUI_softwareUpdateScheduled` 明确为假。插件在运行时查找独立的自动预约标志 `GUI_softwareUpdateAutoScheduled`。找不到时只依据前者判断预约状态。找到时还要求自动预约标志明确为假，值无效或为真时保留原厂行为。
-
-插件绑定前已有更新时，开启过滤会触发一次原厂重扫。过滤过普通更新后，关闭开关、转发过期、保护条件变化或正常卸载视图时先撤销过滤，再按当前文件重扫。QtCar 据此更新 `GUI_softwareUpdateAvailable` 和 `GUI_mapUpdateAvailable`。软件设置页和 `CenterDisplayServiceDataPublisher` 发布的更新状态也会受影响。
-
-打开「控制 → 软件」时，`VersionInfoAndReleaseNotes::onAboutControlsPanelShown()` 会自动判断是否请求 `check_for_firmware_update`。过滤开启时，`shouldRequestCurrentServiceFirmare()`（固件原拼写）返回 `false`，跳过请求和检查动画，照常刷新本机版本号。关闭后再次打开页面时走原厂判断。插件不改上次检查时间，也不伪造服务器响应。200.11 在收到 200 或 304 响应后记录时间。已有有效时间时，需要超过 24 小时并满足其他条件才会在打开页面时再请求。
-
-中控上电及定时回调触发的 `startupChecks()` 和目录变化触发的 `stagedFolderChanged()` 都通过上述扫描读取本地更新。200.11 另有 `automaticallyScheduleOTA()` 处理自动预约。独立运行的 `zen-updater`、`gadget-updater` 及服务器投放不经过软件页判断，不能据此保证后台停止下载。
-
-三个构建配置（`default`、`2026.2.11`、`2026.2.11-full`）共用[符号查找逻辑](src/plugin/qtcar_update_checks.cpp)，仍按各自配置核验宿主 Build ID。首次开启时，插件只在已核验的 `libQtCarGUI` 中按完整 C++ 符号名查找两个函数的 `DT_JMPREL` 项，并缓存结果。函数地址来自动态符号表，绑定位置来自重定位表。插件要求立即绑定、原函数位于代码段、绑定槽位于 RELRO 区且当前指向原函数。符号缺失、匹配不唯一、地址不符或写入失败时，仅对应检查保留原厂行为，不回退到固定偏移。开关状态未知时两者都恢复。
-
-`SoftwareUpdateManager::checkNeedToConfirmNewUpdate()` 在驻车自动提醒前检查 `GUI_suppressSoftwareUpdatePopup`。原厂扫描可能清除此标记，插件在重扫后同步它，并在现有 Qt 定时器中约每 250 毫秒复核开关。关闭或卸载时只还原本视图设置的提醒标记。
-
-切入 P 挡时，`SoftwareUpdateManager::gearChanged()` 还可能直接打开预约窗。`popupWillShow` 在基类构造期间发出，此时只订阅名称和可见性变化。原厂模板 `SoftwareUpdateSchedulerPopup` 创建子控件后、首次布局前会将实例命名为 `SoftwareUpdateScheduler`。插件在 `viewNameChanged` 中同步检查活动弹窗的类型是否恰为 `SoftwareUpdatePopup`，并确认存在 `InstallNowButton`、`ScheduleButton` 和 `dismiss()` 槽。符合屏蔽条件就立即调用 `show(false)`，重复显示时也会复查。安装倒计时、失败提示和自动预约提醒使用其他类型。
-
-原厂在模板构造返回后才连接关闭回调。插件用高优先级 Qt 事件在下一轮复核开关、强制状态和预约状态，再调用原生 `dismiss()` 释放弹窗和触摸焦点。条件改变或原厂拒绝关闭时恢复可见性。插件绑定时按实例名和模板名补查已有窗口。其他固件若缺少信号或延后创建按钮，仍会在事件循环中复查，但可能赶不上首帧。
-
-顶栏的 `ScheduleStatusBarItem` 用同一个 `ButtonView` 显示闹钟和下载箭头。插件优先在当前顶栏的 `StatusBarNearLayout` 按名称定位直属按钮，也能按 `StatusIcon` 绑定的 `SCHEDULE_statusIcon` 数据源查找。图标 1、2 分别为未预约和已预约的闹钟。若强制状态暂时未知，只有 `GUI_softwareUpdateAvailable` 明确为真才隐藏闹钟，仍保留弹窗。图标 3、4 为下载和等待 Wi-Fi，仅在更新可关闭且地图和游戏更新标志均为假时隐藏。强制更新、预约管理界面和安装倒计时保持原样。
-
-升级时一起替换 `carplay-view` 和 `libAllPlayView.so`，确认车机界面已加载新插件。查看 `/tmp/allplay-tesla/supervisor.log` 中的 `[AllPlayOTA]`。显示进程启动时记录 `viewer ready`，插件回报变化时记录开关来源、图标编号、强制状态、按钮可见性和弹窗屏蔽决策。插件现在只接受显示进程转发的 `source=viewer`，`button=missing` 表示未找到目标按钮。隔离验证时保留顶栏的两层容器，让显示进程读取模拟状态，确认转发可用时能隐藏和恢复按钮，并确认插件进程没有读取 `/run/allplay-rootd.state`。
-
-监听图标索引和按钮本身的可见性变化，使用 `QPointer` 跟踪按钮重建。解除屏蔽或卸载插件时，仅对自己隐藏的按钮按原厂规则恢复显示，要求当前图标索引大于零且控制面板未打开。隔离验证时在原厂 `StatusBarView` 注册 `ScheduleStatusBarItem`，切换更新状态和屏蔽开关，用 `DisplayDevice::viewAtPoint` 检查按钮中心的触摸命中。还需验证更新结束后解除屏蔽不会留下空白按钮。
-
-运行 `ctest --test-dir build/tests -R '^(update-prompt|rootd-(state|domain|rebootguard|control)|allplay-layout|plugin-entry)$' --output-on-failure` 检查开关和识别条件。离线验证时为各构建配置指定 `-DALLPLAY_TEST_QTCAR_GUI=/path/to/libQtCarGUI.so.1.0.0`，编译 `test-qtcar-update-checks` 后运行 `ctest --test-dir build/tests -R '^qtcar-update-checks$' -V`。该测试在内存副本中核对 Build ID 和两处绑定，分别模拟缺少一个符号和缺少 RELRO，不执行固件代码。
-
-`tests/test_allplay_native.sh --qtcar` 在容器独立的 `/var/spool` 内存盘创建两份测试标志，用 200.11 原厂启动检查和目录变化回调验证两个目录中的普通更新、地图回退、关闭开关及转发过期后的重扫。软件页测试调用原厂页面显示回调，用计数器代替网络请求，检查反复打开页面、关闭开关和转发过期时的行为。测试还加载原厂预约窗模板，跳过读取车辆更新信息的完成回调，在处理任何 Qt 事件前检查首次布局和再次显示时窗口均不可见，再检查原厂弹窗已退出且触摸命中恢复。
-
-### 屏蔽云端 Rboot 任务
-
-「屏蔽 OTA 更新」开启时，[rootd_rebootguard.c](src/rootd/rootd_rebootguard.c) 还会拦截 Odin 的云端 Rboot
-任务 `PROC_ICE_X_REBOOT`。它把 `/tmp/PROC_ICE_X_REBOOT.py`（包内
-[special/legacy/PROC_ICE_X_REBOOT.py](special/legacy/PROC_ICE_X_REBOOT.py)）bind mount 到
-`/opt/odin/odin_bundle/odin_bundle/networks/Common/tasks/PROC_ICE_X_REBOOT.py`，并要求替换文件可执行
-（0755）。替换任务的 `enter.start.connection` 从 `RebootCid.reboot` 改为 `exit.exit`，
-`metadata.remote_principals` 清空（移除 `odin-software-update-management-system` 和
-`odin-research-and-development-level1`），`local_principals` 保持
-`['odin-service-repair-and-maintenance']`。因此任务一进入就走到 exit 节点并以退出码 0 结束，
-不执行 `cid.RebootCid`，也不会调用 `/sbin/reboot`。
-
-首次启用时先把原任务备份到 `/tmp/PROC_ICE_X_REBOOT.py.orig`。XPin 例外列表内容为
-`## XPin Exceptions List` 加 `inherit /tmp/PROC_ICE_X_REBOOT.py`，写入
-`<root_base>/rebootguard.xpin` 后通过 `XPIN_IOC_ADD_EXCEPTIONS` 导入；重复导入的
-`EINPROGRESS`/`EALREADY` 视为成功，无 XPin 内核时跳过；导入成功后
-`/sys/kernel/security/xpin/exceptions` 中按 tmpfs 根显示为
-`inherit /PROC_ICE_X_REBOOT.py`。安装成功后执行
-`sv -w 10 restart /etc/sv/odin-engine` 让 Odin 重新加载任务图。关闭时对目标路径做
-`umount2(MNT_DETACH | UMOUNT_NOFOLLOW)` 并重启 odin-engine，原任务重新可见；`/tmp` 替换文件、
-`.orig` 与 XPin 例外保留。这里不需要重启车机。关闭后再次开启会重新挂载并再次重启 odin-engine。
-
-每次 `set_va_block()` 调用都先核对现有挂载、替换内容和备份：已是当前替换时幂等跳过，不重复
-重启 odin-engine；内容变化、mount 或 umount 已完成但重启失败时保留待重启标记，下次调用重试。
-rootd 正常退出及下次启动时清理本项目的域名和重启任务挂载。
-日志前缀 `allplay-rootd: rebootguard:`，启用
-成功为 `enabled: intercepting Odin PROC_ICE_X_REBOOT`，关闭为
-`disabled: restored the original Odin PROC_ICE_X_REBOOT task`。
-
-`test_rootd_rebootguard` 用硬链接模拟 bind mount，覆盖幂等启用、EALREADY 例外、挂载或卸载
-失败、替换内容变化、重启失败重试、备份缺失时不覆盖唯一原件，以及关闭后恢复原任务。
+默认构建不链接原 OTA 域名和重启任务模块，也不安装替换任务。启动、退出和异常清理均不处理这些挂载，不重启 Odin。旧版本已经产生的系统变更不会由新版本自动撤销。注册流程、插件入口和宿主库校验不依赖这组功能。
 
 ### 解除服务模式地理围栏
 
