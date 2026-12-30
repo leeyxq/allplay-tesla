@@ -256,6 +256,13 @@ target_link_libraries(test-receiver-touch PRIVATE app_icon allplay_audio vehicle
 add_test(NAME media-service COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/test_media_service.py"
     "$<TARGET_FILE:test-receiver-touch>")
 set_tests_properties(media-service PROPERTIES TIMEOUT 20)
+find_program(ALLPLAY_XVFB_RUN xvfb-run)
+if(ALLPLAY_XVFB_RUN)
+    add_test(NAME media-recovery COMMAND "${ALLPLAY_XVFB_RUN}" -a -s "-screen 0 1920x1080x24 -nolisten tcp"
+        python3 -B "${CMAKE_CURRENT_SOURCE_DIR}/test_viewer_watchdog.py" --isolated
+        "$<TARGET_FILE:carplay-supervisor>" "$<TARGET_FILE:test-receiver-touch>" "$<TARGET_FILE:carplay-view>")
+    set_tests_properties(media-recovery PROPERTIES TIMEOUT 85 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+endif()
 
 # Legacy test target, kept outside the production output directory.
 add_custom_target(airplay-rx-test

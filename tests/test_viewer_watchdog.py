@@ -6,6 +6,7 @@ Run from a clean staged bin directory with ../phone-state empty. The optional
 import os
 from pathlib import Path
 import signal
+import shutil
 import subprocess as sp
 import sys
 import tempfile
@@ -61,6 +62,12 @@ def run(baseline):
 
                 rx, view, generation = wait_for(current, 6)
                 wait_for(lambda: painted(view), 6)
+                if not baseline:
+                    # Even the fallback relay must not claim an active bundle.
+                    env = dict(os.environ, ALLPLAY_LEGACY_RELAY="1")
+                    other = sp.run(proc.args, env=env, stdin=sp.DEVNULL, stdout=sp.DEVNULL,
+                                   stderr=sp.PIPE, timeout=4)
+                    assert other.returncode == 1 and b"media owner" in other.stderr
                 time.sleep(4)
                 assert current() == (rx, view, generation)
                 start = time.monotonic()
@@ -79,10 +86,38 @@ def run(baseline):
                 assert current() == (next_rx, next_view, next_gen)
                 print(f"PASS viewer freeze recovered in {elapsed:.2f}s, "
                       f"receiver retained={rx == next_rx}, replacement redrawn")
+                if not baseline:
+                    def changed(old_view):
+                        pair = current()
+                        return pair if pair and pair[1] != old_view else None
+
+                    os.kill(next_view, signal.SIGTERM)
+                    rx2, view2, gen2 = wait_for(lambda: changed(next_view), 12)
+                    assert rx2 == next_rx and gen2 == next_gen + 1
+                    wait_for(lambda: painted(view2), 6)
+                    os.kill(rx2, signal.SIGTERM)
+                    rx3, view3, gen3 = wait_for(lambda: changed(view2), 15)
+                    assert rx3 != rx2 and gen3 == gen2 + 1
+                    wait_for(lambda: painted(view3), 6)
+                    print("PASS exclusive owner, viewer exit, receiver exit")
             finally:
                 proc.terminate()
                 proc.wait(timeout=8)
 
 
 if __name__ == "__main__":
-    run("--baseline" in sys.argv[1:])
+    if len(sys.argv) == 5 and sys.argv[1] == "--isolated":
+        if not Path("/.dockerenv").exists() or os.getuid() == 0:
+            sys.exit(77)
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            (root / "phone-state").mkdir()
+            (root / "bin").mkdir()
+            for exe, name in zip(sys.argv[2:], ("carplay-supervisor", "carplay-allplay", "carplay-view")):
+                shutil.copy(exe, root / "bin" / name)
+            os.chdir(root / "bin")
+            os.environ.update(ALLPLAY_MIC="off", ALLPLAY_RENDER="software",
+                              ALLPLAY_ROOTD_SOCK=str(root / "absent.sock"))
+            run(False)
+    else:
+        run("--baseline" in sys.argv[1:])

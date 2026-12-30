@@ -30,9 +30,14 @@ with parent, child, subprocess.Popen([sys.argv[1], "--service"], env=env, stdin=
                                      stdout=subprocess.DEVNULL) as rx:
     child.close()
     try:
+        parent.settimeout(6)
+        assert parent.recv(16) == b"P"  # the receiver loop runs before the first view
         with attach(parent) as first:
             frame(first, False)
             first.sendall(b"down 123")
+            # Leave a full-size video write blocked and verify that the
+            # receiver can still respond on its independent control socket.
+            assert parent.recv(16) == b"P"
         with attach(parent) as second:
             second.sendall(b"layout 1180 0\n")
             frame(second, True)

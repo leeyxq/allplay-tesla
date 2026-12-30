@@ -48,4 +48,5 @@ for symbol in ('::setValue(bool const&)', ' mprotect', ' ptrace', ' mount@', ' u
                'GUI_muteAudioRequest', 'GUI_navAudioVolume'):
     assert symbol not in symbols, symbol
 help_text=subprocess.check_output([backend,'--help'],stderr=subprocess.STDOUT)
+assert b'--service' in help_text
 assert b'bluetooth' in help_text and b'hotspot' in help_text and b'va-block' not in help_text
