@@ -9,6 +9,7 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
 option(ALLPLAY_BUILD_PLUGIN "Build the Qt 4 AllPlayView module" ON)
 option(ALLPLAY_CARPLAY_ONLY "Use a host-registered CarPlay view without Qt/system modifications" OFF)
+option(ALLPLAY_HIDE_OEM_ICON "Request that iOS hide the CarPlay vehicle shortcut" OFF)
 option(BUILD_TESTING "Build unit tests and lab programs" OFF)
 
 find_package(PkgConfig REQUIRED)

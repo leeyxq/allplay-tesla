@@ -558,8 +558,14 @@ struct Pump {
                      pacing ? "on" : "off", nativeMaxFps);
         bool active = false;
         uint64_t source = 0;
-        Clock::time_point nextDirectPulse{};
+        Clock::time_point nextDirectPulse{}, nextServicePulse{};
         while (!stopping) {
+            if (service && Clock::now() >= nextServicePulse) {
+                // One byte on the private manager socket. Never write to
+                // the frame stream while a previous frame is incomplete.
+                (void)send(STDIN_FILENO, "P", 1, MSG_DONTWAIT | MSG_NOSIGNAL);
+                nextServicePulse = Clock::now() + 2s;
+            }
             if (service && Clock::now() >= logCheck) {
                 carplay_limit_log(CARPLAY_LOG_LIMIT);
                 logCheck = Clock::now() + 1s;
@@ -603,7 +609,7 @@ struct Pump {
                     wake = pacer.schedule(pic.number, micros(pic.decoded), pic.frame->pts,
                                           micros(Clock::now()), touch.pressed(), redraw);
                 }
-                if (!service && idlePulse && page == Page::Waiting && !redraw && Clock::now() >= refresh) {
+                if (idlePulse && page == Page::Waiting && !redraw && Clock::now() >= refresh) {
                     if (canvas.bytes.size() > 4)
                         carplay_discard_pixels(canvas.bytes.data(), canvas.bytes.size());
                     canvas.bytes.assign(4, CARPLAY_IDLE_PULSE);
@@ -681,7 +687,7 @@ struct Pump {
                             {service ? STDIN_FILENO : -1, POLLIN, 0}};
             // A frame deadline only shortens the existing poll. HID always
             // wakes it, and a new decode replaces the pending picture.
-            const int64_t pollUs = !service && idlePulse && page == Page::Waiting ? 150000 : 50000;
+            const int64_t pollUs = idlePulse && page == Page::Waiting ? 150000 : 50000;
             int64_t wait = wake ? std::max<int64_t>(0, wake - micros(Clock::now())) : pollUs;
             const timespec timeout{0, long(wait * 1000)};
             if (ppoll(fds, 4, &timeout, nullptr) < 0) {
@@ -716,7 +722,10 @@ struct Pump {
                 eventfd_t count;
                 eventfd_read(video.ready, &count);
             }
-            if (fds[2].revents & (POLLERR | POLLHUP | POLLNVAL)) return 1;
+            if (fds[2].revents & (POLLERR | POLLHUP | POLLNVAL)) {
+                if (service) { disconnect(); continue; }
+                return 1;
+            }
             if (!(fds[2].revents & POLLOUT)) continue;
             auto *data = canvas.bytes.data() + canvas.offset;
             size_t left = canvas.bytes.size() - canvas.offset;

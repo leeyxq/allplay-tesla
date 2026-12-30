@@ -220,6 +220,9 @@ std::vector<uint8_t> buildInfoPlist(const DeviceInfo& info,
         {"pk",            str(info.pkHex)},
         {"srcvers",       str(kSourceVersion)},
         {"protovers",     str(kProtoVersion)},
+#ifdef ALLPLAY_HIDE_OEM_ICON
+        {"oemIconVisible", boolean(false)},
+#endif
         {"rightHandDrive",      boolean(info.readRightHandDrive && info.readRightHandDrive())},
         {"keepAliveLowPower",   boolean(false)},
         {"keepAliveSendStatsAsBody", boolean(false)},

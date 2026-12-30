@@ -21,6 +21,7 @@
 #include "carplay_controls.h"
 #include "carplay_log.h"
 #include "restart_window.h"
+#include "../rootd/rootd_service.h"
 #include "idle_frame.h"
 
 static volatile sig_atomic_t stopping;
@@ -324,6 +325,12 @@ int main(int argc, char **argv) {
     if (sigaction(SIGTERM, &stop, NULL) || sigaction(SIGINT, &stop, NULL)) {
         perror("sigaction");
         return 1;
+    }
+    if (native && !source.loopback) {
+        if (!media_claim()) return 1;
+        const char *legacy = getenv("ALLPLAY_LEGACY_RELAY");
+        if (!legacy || strcmp(legacy, "1"))
+            return media_supervise(shutdown_requested, report);
     }
     const off_t log_limit = native ? CARPLAY_LOG_LIMIT : CARPLAY_LAB_LOG_LIMIT;
     size_t pixels = CARPLAY_WIDE * carplay_frame_height(CARPLAY_WIDE, native);

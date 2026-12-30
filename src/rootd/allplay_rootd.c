@@ -32,6 +32,7 @@
 #include "rootd_profile.h"
 #include "rootd_reconnect.h"
 #include "rootd_state.h"
+#include "rootd_service.h"
 #include "rootd_wifi.h"
 #include "rootd_ap.h"
 #include "rootd_ap_dhcp.h"
@@ -2740,7 +2741,7 @@ static int send_request(int argc, char **argv) {
     return rc;
 }
 
-static int serve(void) {
+static int serve(bool service, bool *started) {
     int lock = open(LOCK_PATH, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
     if (lock < 0) {
         logmsg("open lock %s: %s", LOCK_PATH, strerror(errno));
@@ -2750,6 +2751,14 @@ static int serve(void) {
         logmsg("another allplay-rootd is already running");
         close(lock);
         return 1;
+    }
+    if (service) {
+        if (!rootd_service_start()) {
+            logmsg("cannot start service children");
+            close(lock);
+            return 1;
+        }
+        *started = true;
     }
     carplay_limit_log(CARPLAY_LOG_LIMIT);
     sync_sharing(NULL); // Recover only our rules after an unclean exit.
@@ -2818,6 +2827,7 @@ static int serve(void) {
         return 1;
     }
     logmsg("ready: %s", CONTROL_PATH);
+    if (service) rootd_service_ready();
     rootd_state_open();
 #ifndef ALLPLAY_HOSTED
     front_bt_recover_store();
@@ -2961,16 +2971,13 @@ static int serve(void) {
     return restored ? 0 : 1;
 }
 
-// Direct daemon invocations must provide the same diagnostics as the launcher.
-// The helper's lock covers both entry points. Only wait for its short-lived
-// launcher, never for a mount, file copy or checksum.
 int main(int argc, char **argv) {
     setvbuf(stderr, NULL, _IOLBF, 0);
     if (argc > 1 && !strcmp(argv[1], "--request"))
         return send_request(argc, argv);
     if (argc > 1 && !strcmp(argv[1], "--help")) {
         fputs("allplay-rootd: privileged AllPlay settings backend\n"
-              "  [ALLPLAY_BT_ADAPTER=auto|front|rear] allplay-rootd [--check-bluetooth]\n"
+              "  [ALLPLAY_BT_ADAPTER=auto|front|rear] allplay-rootd [--service | --check-bluetooth]\n"
               "  allplay-rootd --check-front-firmware\n"
               "  allplay-rootd --request bluetooth on|off\n"
               "  allplay-rootd --request hotspot on|off\n"
@@ -2980,8 +2987,9 @@ int main(int argc, char **argv) {
     bool check = argc == 2 && !strcmp(argv[1], "--check-bluetooth");
     if (argc == 2 && !strcmp(argv[1], "--check-front-firmware"))
         return check_bluetooth(true);
-    if (argc != 1 && !check) {
-        fputs("usage: allplay-rootd [--check-bluetooth | --check-front-firmware | --request ...]\n", stderr);
+    bool service = argc == 2 && !strcmp(argv[1], "--service");
+    if (argc != 1 && !check && !service) {
+        fputs("usage: allplay-rootd [--service | --check-bluetooth | --check-front-firmware | --request ...]\n", stderr);
         return 2;
     }
     const char *seat = getenv("ALLPLAY_BT_ADAPTER");
@@ -3004,5 +3012,8 @@ int main(int argc, char **argv) {
     sigemptyset(&sa.sa_mask);
     sigaction(SIGTERM, &sa, NULL);
     sigaction(SIGINT, &sa, NULL);
-    return serve();
+    bool started = false;
+    int result = serve(service, &started);
+    if (started) rootd_service_stop();
+    return result;
 }
