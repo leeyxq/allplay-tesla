@@ -253,6 +253,10 @@ set_tests_properties(idle-pulse PROPERTIES TIMEOUT 18)
 target_link_libraries(test-receiver-touch PRIVATE app_icon allplay_audio vehicle_inputs native_video
     PkgConfig::CAIRO PkgConfig::PLAYBACK)
 
+add_test(NAME media-service COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/test_media_service.py"
+    "$<TARGET_FILE:test-receiver-touch>")
+set_tests_properties(media-service PROPERTIES TIMEOUT 20)
+
 # Legacy test target, kept outside the production output directory.
 add_custom_target(airplay-rx-test
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}"

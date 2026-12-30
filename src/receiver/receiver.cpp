@@ -1,7 +1,8 @@
 // Native receiver for the CarPlayView dynamic frame protocol.
-// AllPlay owns the network/decoder threads. Only the pump writes stdout.
+// AllPlay owns the network/decoder threads. Only the pump writes the video stream.
 #define CARPLAY_CONTROLS_CAIRO
 #include "carplay_controls.h"
+#include "carplay_log.h"
 #include "airplay/server.h"
 #include "receiver_touch.h"
 #include "adapter_address.h"
@@ -40,6 +41,7 @@ extern "C" {
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/eventfd.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 namespace allplay::posix {
@@ -395,6 +397,28 @@ struct ViewAreas {
     }
 };
 
+// rootd passes a new private stream on stdin for each view generation. The
+// descriptor is never named in the filesystem or open to other clients.
+int receiveView() {
+    char byte = 0;
+    iovec io{&byte, 1};
+    alignas(cmsghdr) char data[CMSG_SPACE(sizeof(int))];
+    msghdr msg{};
+    msg.msg_iov = &io;
+    msg.msg_iovlen = 1;
+    msg.msg_control = data;
+    msg.msg_controllen = sizeof data;
+    ssize_t n;
+    do n = recvmsg(STDIN_FILENO, &msg, MSG_CMSG_CLOEXEC); while (n < 0 && errno == EINTR);
+    auto *c = CMSG_FIRSTHDR(&msg);
+    if (n != 1 || byte != 'V' || (msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) ||
+        !c || c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS ||
+        c->cmsg_len != CMSG_LEN(sizeof(int))) return -1;
+    int fd;
+    std::memcpy(&fd, CMSG_DATA(c), sizeof fd);
+    return fd;
+}
+
 struct Pump {
     Receiver& rx;
     Video& video;
@@ -510,8 +534,25 @@ struct Pump {
         }
     }
 
-    int run() {
-        if (fcntl(1, F_SETFL, fcntl(1, F_GETFL) | O_NONBLOCK) == -1) return 1;
+    void detachView() {
+        touch.reset(rx);
+        output.detach();
+        pacer.detach();
+        input.clear();
+        rawTiming = measure = false;
+        canvas.offset = canvas.bytes.size(); // Never resume a partial frame on a new stream.
+        ++layout;
+    }
+
+    int run(bool service) {
+        if (!service && fcntl(1, F_SETFL, fcntl(1, F_GETFL) | O_NONBLOCK) == -1) return 1;
+        int peer = -1;
+        auto logCheck = Clock::now();
+        auto disconnect = [&] {
+            if (peer >= 0) close(peer);
+            peer = -1;
+            detachView();
+        };
         allplay::ReceiverStatus status;
         std::fprintf(stderr, "AllPlay video pacing=%s maxFPS=%d keyframes=on-demand\n",
                      pacing ? "on" : "off", nativeMaxFps);
@@ -519,6 +560,10 @@ struct Pump {
         uint64_t source = 0;
         Clock::time_point nextDirectPulse{};
         while (!stopping) {
+            if (service && Clock::now() >= logCheck) {
+                carplay_limit_log(CARPLAY_LOG_LIMIT);
+                logCheck = Clock::now() + 1s;
+            }
             inputs.poll(rx);
             const bool connected = rx.sessionActive();
             const bool connecting = !connected && rx.connecting();
@@ -550,7 +595,7 @@ struct Pump {
             }
             if (page != Page::Video) touch.reset(rx);
             int64_t wake = 0;
-            if (canvas.offset == canvas.bytes.size()) {
+            if ((!service || peer >= 0) && canvas.offset == canvas.bytes.size()) {
                 const bool fresh = page == Page::Video && frame != pic.number;
                 const bool redraw = rendered != page || rendering != layout;
                 if (redraw) pacer.reset();
@@ -558,7 +603,7 @@ struct Pump {
                     wake = pacer.schedule(pic.number, micros(pic.decoded), pic.frame->pts,
                                           micros(Clock::now()), touch.pressed(), redraw);
                 }
-                if (idlePulse && page == Page::Waiting && !redraw && Clock::now() >= refresh) {
+                if (!service && idlePulse && page == Page::Waiting && !redraw && Clock::now() >= refresh) {
                     if (canvas.bytes.size() > 4)
                         carplay_discard_pixels(canvas.bytes.data(), canvas.bytes.size());
                     canvas.bytes.assign(4, CARPLAY_IDLE_PULSE);
@@ -593,7 +638,7 @@ struct Pump {
                     if (hardware && output.present(pic.frame.get(), fresh, split, arrival, &timings, pic.codec)) {
                         // VA-API bypasses the raw video pipe. At a frame boundary
                         // send an atomic nonblocking hint to the supervisor only.
-                        if (directPulse && Clock::now() >= nextDirectPulse) {
+                        if (!service && directPulse && Clock::now() >= nextDirectPulse) {
                             const uint32_t pulse = CARPLAY_DIRECT_PULSE;
                             if (write(1, &pulse, sizeof pulse) < 0 && errno != EAGAIN &&
                                 errno != EINTR) return 1;
@@ -631,21 +676,33 @@ struct Pump {
 
             // Never replace a partly written frame. Keep consuming input while the
             // pipe is full, and pick up only the newest AVFrame at the next boundary.
-            pollfd fds[] = {{0, POLLIN, 0}, {video.ready, POLLIN, 0},
-                            {1, short(canvas.offset < canvas.bytes.size() ? POLLOUT : 0), 0}};
+            pollfd fds[] = {{service ? peer : 0, POLLIN, 0}, {video.ready, POLLIN, 0},
+                            {service ? peer : 1, short(canvas.offset < canvas.bytes.size() ? POLLOUT : 0), 0},
+                            {service ? STDIN_FILENO : -1, POLLIN, 0}};
             // A frame deadline only shortens the existing poll. HID always
             // wakes it, and a new decode replaces the pending picture.
-            const int64_t pollUs = idlePulse && page == Page::Waiting ? 150000 : 50000;
+            const int64_t pollUs = !service && idlePulse && page == Page::Waiting ? 150000 : 50000;
             int64_t wait = wake ? std::max<int64_t>(0, wake - micros(Clock::now())) : pollUs;
             const timespec timeout{0, long(wait * 1000)};
-            if (ppoll(fds, 3, &timeout, nullptr) < 0) {
+            if (ppoll(fds, 4, &timeout, nullptr) < 0) {
                 if (errno == EINTR) continue;
                 return 1;
             }
+            if (fds[3].revents) {
+                disconnect();
+                peer = receiveView();
+                if (peer < 0) break;
+                continue;
+            }
+            if (service && (fds[0].revents & (POLLERR | POLLHUP | POLLNVAL))) {
+                disconnect();
+                continue;
+            }
             if (fds[0].revents) {
                 char buf[1024];
-                ssize_t n = read(0, buf, sizeof buf);
+                ssize_t n = read(fds[0].fd, buf, sizeof buf);
                 if (n < 0 && errno == EINTR) continue;
+                if (service && n <= 0) { disconnect(); continue; }
                 if (n <= 0) break;
                 input.append(buf, size_t(n));
                 size_t end;
@@ -661,8 +718,12 @@ struct Pump {
             }
             if (fds[2].revents & (POLLERR | POLLHUP | POLLNVAL)) return 1;
             if (!(fds[2].revents & POLLOUT)) continue;
-            ssize_t n = write(1, canvas.bytes.data()+canvas.offset, canvas.bytes.size()-canvas.offset);
+            auto *data = canvas.bytes.data() + canvas.offset;
+            size_t left = canvas.bytes.size() - canvas.offset;
+            ssize_t n = service ? send(peer, data, left, MSG_DONTWAIT | MSG_NOSIGNAL)
+                                : write(STDOUT_FILENO, data, left);
             if (n < 0 && (errno == EAGAIN || errno == EINTR)) continue;
+            if (service && n <= 0) { disconnect(); continue; }
             if (n <= 0) return 1;
             canvas.offset += size_t(n);
             if (canvas.offset == canvas.bytes.size()) {
@@ -670,11 +731,12 @@ struct Pump {
                 if (measure) reportFrame(nullptr);
             }
         }
+        if (peer >= 0) close(peer);
         return 0;
     }
 };
 
-int receive([[maybe_unused]] const char* state) {
+int receive([[maybe_unused]] const char* state, bool service) {
     NativeVideo output(nativeContent.w, nativeContent.h);
     Video video(output);
     if (!output.device()) std::fputs("AllPlay video: using software decoder\n", stderr);
@@ -740,7 +802,7 @@ int receive([[maybe_unused]] const char* state) {
     recoverMediaRoute();
 #endif
     Pump pump{rx, video, output, inputs};
-    return pump.run();
+    return pump.run(service);
 }
 } // namespace
 
@@ -752,19 +814,20 @@ int main(int argc, char** argv) {
                     cairo_version_string());
         return avcodec_find_decoder(AV_CODEC_ID_H264) && avcodec_find_decoder(AV_CODEC_ID_AAC) ? 0 : 1;
     }
-    if (argc != 1) return 2;
+    bool service = argc == 2 && !std::strcmp(argv[1], "--service");
+    if (argc != 1 && !service) return 2;
     std::signal(SIGPIPE, SIG_IGN);
     std::signal(SIGTERM, stop);
     std::signal(SIGINT, stop);
 #ifdef ALLPLAY_RECEIVER_TOUCH_TEST
     char dir[] = "/tmp/allplay-lab-XXXXXX";
     if (!mkdtemp(dir)) { perror("mkdtemp"); return 1; }
-    int result = receive(dir);
+    int result = receive(dir, service);
     std::error_code error;
     std::filesystem::remove_all(dir, error);
     if (error) std::fprintf(stderr, "Cannot clean test state: %s\n", error.message().c_str());
     return result;
 #else
-    return receive(nullptr);
+    return receive(nullptr, service);
 #endif
 }
