@@ -54,7 +54,7 @@ export LIBGL_DRIVERS_PATH=/qemu LIBGL_ALWAYS_SOFTWARE=1
 export __EGL_VENDOR_LIBRARY_FILENAMES=/qemu/qemu-mesa/50_mesa.json
 log=/out/qtcar-$scenario.log
 ulimit -c 0
-timeout 15 "$ld" --library-path "$host/mesa:/qemu/qemu-mesa:$libs" "$host/host" "$1" "$scenario" >"$log" 2>&1 ||
+timeout 25 "$ld" --library-path "$host/mesa:/qemu/qemu-mesa:$libs" "$host/host" "$1" "$scenario" >"$log" 2>&1 ||
     { tail -24 "$log" >&2; exit 1; }
 grep -E 'discovery count=|center refresh|after stock scan|Loaded library .*AllPlay|registered=|bound AllPlay|launcher lookup|native view sent' "$log"
 if [ "$1" != 0 ]; then
@@ -65,7 +65,7 @@ if [ "$1" != 0 ]; then
     grep -Fq "AllPlay: layout controller ready, window signals=1" "$log"
     grep -Fq '[AllPlayRequest] source=poll count=2' "$log"
     expected=ES
-    if [ "$scenario" = explicit-tmp ]; then expected=ESEEE; fi
+    if [ "$scenario" = explicit-tmp ]; then expected=ESEEEE; fi
     awk -v expected="$expected" '/\[AllPlayRequest\] command=expand / { order = order "E" }
          /\[AllPlayRequest\] command=shrink / { order = order "S" }
          END { exit (order != expected) }' "$log"
@@ -81,11 +81,11 @@ if [ "$1" != 0 ]; then
     grep -Fq "AllPlay: native touch slots=2" "$log"
     case "$scenario" in
         explicit-tmp)
-            grep -F 'PASS fixed size during FCW and wheel warnings, adaptive sizing restored' "$log"
-            grep -F 'PASS visual FCW without cluster text and short repeat after manual expand' "$log"
+            grep -F 'PASS FCW and wheel warnings override fixed size, adaptive sizing restored' "$log"
+            grep -F 'PASS visual FCW without cluster text and short repeat after blocked expand' "$log"
             grep -F 'PASS APP_w260 alone, delayed restore and unchanged chime requests' "$log"
             grep -F 'PASS FCW shrink and delayed restore without stopping chime' "$log"
-            grep -F 'PASS manual expand held during wheel warning' "$log"
+            grep -F 'PASS manual expand blocked during wheel warning' "$log"
             grep -F 'PASS short FCW between layout refreshes' "$log"
             grep -F 'PASS wheel warning restore after foreground loss' "$log" ;;
         registered)

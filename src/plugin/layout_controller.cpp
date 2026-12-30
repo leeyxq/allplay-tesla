@@ -74,10 +74,6 @@ class PopupView {
 public:
     bool isPopupActive();
 };
-class PRNDSidePanel : public DisplayView {
-public:
-    static PRNDSidePanel *getPRNDSlidePanel();
-};
 class PrimaryCardContainer : public DisplayView {
 public:
     bool voiceCardsVisible();
@@ -117,6 +113,7 @@ int integerValue(const char *key) {
     if (value.userType() == qMetaTypeId<bool>()) return int(value.toBool());
     return value.userType() == qMetaTypeId<int>() ? value.toInt() : -1;
 }
+
 
 #ifndef ALLPLAY_CARPLAY_ONLY
 int booleanFlag(const char *key) {
@@ -187,7 +184,6 @@ class LayoutController final : public QObject {
     LayoutPolicy policy;
     ExpandTrace expandTrace{QMetaType::typeName};
     const VehicleLink &inputs;
-    GearStripTimeout gearStrip;
     QtCarTouch touch;
     bool hadForeground = false, coveredExpand = false;
     QElapsedTimer clock;
@@ -195,6 +191,7 @@ class LayoutController final : public QObject {
     qint64 nextLauncherCheck = launcherCheckMs;
     QBasicTimer refresh;
     int layoutTimerId = 0;
+    bool slowPoll = false;
     QSocketNotifier *requestNotifier = nullptr;
     bool requestPending = false, preferencesChanged = false;
     bool applying = false, refreshAfterApply = false;
@@ -223,7 +220,6 @@ class LayoutController final : public QObject {
         const auto settings = allplay_read_restore(d, restoreSettings);
         const bool fixed = allplay_read_fixed_size(d, fixedSizeSetting);
         policy.configureRestore(settings.enabled, settings.seconds, fixed);
-        if (fixed) pendingWarnings = 0;
     }
 
     // The X server outlives a QtCar restart. Keep the last width separate
@@ -475,18 +471,6 @@ class LayoutController final : public QObject {
         s.wide = contentSize().width() > 1180;
         s.presented = presented;
         s.gear = currentGear(s.gearRead);
-        // A remote-debug host can have no valid gear report. Treat unknown as
-        // Park only for the active, allowed app, and only when no earlier
-        // blocker (reversing, camera, overlay or permission) has fired.
-        // Parking assist and driver alerts are still checked afterwards.
-        if (s.gear == Gear::Unknown && s.active && s.allowed) {
-            ExpandBlock firstBlock;
-            policy.flags(s, &firstBlock);
-            if (firstBlock == ExpandBlock::GearUnknown) {
-                s.gear = Gear::Park;
-                s.assumedPark = true;
-            }
-        }
         return s;
     }
 
@@ -741,7 +725,7 @@ class LayoutController final : public QObject {
         } else if (id == 11) {
             // Remember short pulses and clears even when Qt coalesces two
             // changes into one layout pass. Never resize inside the signal.
-            pendingWarnings |= policy.observeWarnings(currentWarnings());
+            pendingWarnings |= currentWarnings();
             refreshSoon();
         }
         return id - 12;
@@ -776,38 +760,6 @@ class LayoutController final : public QObject {
             std::fprintf(stderr, "[AllPlayRequest] source=%s count=%d\n",
                          notified ? "notify" : "poll", int(actions.size()));
         return actions;
-    }
-
-    // AllPlay stays underneath the native strip at its original size.
-    // Never write a gear request, change visibility or synthesize a release.
-    void checkGearStrip(const WindowState &s) {
-        if (!s.presented || !s.active || !s.settled || !s.allowed || s.covered ||
-            s.needsCluster() || watchingCamera || !theTouchDevice ||
-            (s.gear != Gear::Park && s.gear != Gear::Drive)) {
-            gearStrip = {};
-            return;
-        }
-        const QVariant shown = readQtCarValue("GUI_gearSliderShowing");
-        if (shown.userType() != qMetaTypeId<bool>()) {
-            gearStrip = {};
-            return;
-        }
-        const bool visible = shown.toBool();
-        bool temporary = false;
-        if (visible && readQtCarValue("GUI_gearStripForceShowRequest").toBool() &&
-            !readQtCarValue("GUI_controlsDrawerVizVisible").toBool()) {
-            const QVariant required = readQtCarValue("VAPI_gearStripEnable");
-            temporary = required.userType() == qMetaTypeId<bool>() && !required.toBool();
-        }
-        if (!gearStrip.expired(s.gear, visible, temporary,
-                               temporary && theTouchDevice->findActiveTouchId() >= 0,
-                               clock.elapsed())) return;
-        // Use the native timer's own slot. QtCar reevaluates every display
-        // condition, including a gateway request arriving during this tick.
-        auto *panel = reinterpret_cast<QObject *>(PRNDSidePanel::getPRNDSlidePanel());
-        if (panel && panel->inherits("PRNDSidePanel") &&
-            QMetaObject::invokeMethod(panel, "resetUserForceOpen", Qt::DirectConnection))
-            std::fputs("AllPlay: idle gear strip, released temporary opening\n", stderr);
     }
 
     void publish(const WindowState &s) {
@@ -913,6 +865,17 @@ class LayoutController final : public QObject {
 
     void apply(unsigned requestCode) {
         WindowState s = state();
+        // Only relax fallback polling while inactive. Qt notifications,
+        // including warnings, still schedule an immediate refresh.
+        const bool slow = s.screen == ScreenState::Inactive && !s.connected &&
+                          !s.active && !s.presented && !watchingCamera &&
+                          !s.needsCluster() && !pendingWarnings &&
+                          qtcar_display::quietDisplay(integerValue(qtcar_display::display));
+        if (slow != slowPoll) {
+            if (layoutTimerId) killTimer(layoutTimerId);
+            slowPoll = slow;
+            layoutTimerId = startTimer(slow ? 500 : 100);
+        }
         if ((hadForeground && !s.active) || s.gear == Gear::Reverse ||
             (s.covered && !coveredExpand) || watchingCamera)
             touch.cancel();
@@ -922,7 +885,7 @@ class LayoutController final : public QObject {
         // window before a popup, camera or another app can be drawn below it.
         if (presented && ((s.gear != Gear::Park && s.gear != Gear::Drive) || !s.active || !s.allowed ||
                           s.covered || !camera.isNull())) {
-            restoreContent(!policy.sizeFixed() && s.needsCluster());
+            restoreContent(s.needsCluster());
             if (appWindow()->contentRect().width() > 1180)
                 theCenterDisplay->maximizeAppWindow(name, false);
             s = state();
@@ -953,7 +916,7 @@ class LayoutController final : public QObject {
             s = state();
             if (presented && !s.wide) refreshSoon();
         } else if (action == Action::Shrink || action == Action::Dismiss) {
-            const bool assist = !policy.sizeFixed() && s.needsCluster();
+            const bool assist = s.needsCluster();
             if (assist && action == Action::Shrink)
                 std::fprintf(stderr, "AllPlay: %s active, right window\n",
                              s.driverAlert() ? "driver alert" : "park assist");
@@ -964,7 +927,6 @@ class LayoutController final : public QObject {
         }
         if (presented) syncVoiceCards();
         publish(s);
-        checkGearStrip(s);
         switch (action) {
         case Action::Select:
             theAppViewManager->selectApp(name);

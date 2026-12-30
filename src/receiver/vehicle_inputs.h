@@ -34,7 +34,7 @@ class VehicleInputs {
     uint64_t generation = 0;
     int night = -1;
     bool mediaDown = false, voiceDown = false;
-    bool panelQuiet = false;
+    bool panelQuiet = false, panelKnown = false;
 
     void clear();
 public:
@@ -42,6 +42,7 @@ public:
     void configure(core::airplay::ReceiverConfig &config);
     void poll(core::airplay::Receiver &receiver);
     bool ready() const { return link.ready(); }
+    bool displayKnown() const { return panelKnown && !generation && ready(); }
     bool quietDisplay() const { return panelQuiet && !generation && ready(); }
 };
 } // namespace allplay

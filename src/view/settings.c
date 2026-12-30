@@ -1095,7 +1095,7 @@ static void draw_fixed_size(cairo_t *c, const AllPlaySettings *s, int y) {
     cairo_fill(c);
     cairo_restore(c);
     label(c, "固定窗口大小", 188, y - 13, 30, true, INK);
-    label(c, "关闭自适应缩放窗口缩放，保持手动选择", 188, y + 18, 21, false, SECONDARY);
+    label(c, "保持所选大小，驾驶警示和倒车画面优先", 188, y + 18, 21, false, SECONDARY);
     draw_switch(c, y, s->fixed_size);
 }
 

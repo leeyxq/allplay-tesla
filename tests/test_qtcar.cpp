@@ -362,26 +362,26 @@ static unsigned long publishedFlagsForWidth(unsigned width) {
     return 0;
 }
 
-static void expandDuringWarning(DisplayView *content) {
-    require(publishedFlagsForWidth(1180) & ALLPLAY_CAN_EXPAND, "expand button during warning");
+static void refuseExpansionDuringWarning(DisplayView *content) {
+    require(!(publishedFlagsForWidth(1180) & ALLPLAY_CAN_EXPAND), "disable expand button during warning");
     Display *display = X11Utils::display();
     const Window root = DefaultRootWindow(display);
     const unsigned long expand = ALLPLAY_EXPAND;
     XChangeProperty(display, root, XInternAtom(display, ALLPLAY_REQUEST_ATOM, False),
                     XA_CARDINAL, 32, PropModeAppend, reinterpret_cast<const unsigned char *>(&expand), 1);
     XSync(display, False);
-    waitForWidth(content, 1920);
+    waitForWidth(content, 1180);
     QElapsedTimer timer;
     timer.start();
     while (timer.elapsed() < 350) {
         usleep(10000);
         QCoreApplication::processEvents();
-        require(content->size().width() == 1920, "same warning must not shrink again");
+        require(content->size().width() == 1180, "expand must not cover active warning");
     }
 }
 
 static void checkWheelWarning(DisplayView *content) {
-    // Clear the manually expanded reminder and trigger it again before
+    // Clear the reminder and trigger it again before
     // Qt processes another layout pass.
     sampleIndicator(allplay::driver_alerts::handsOn, 1);
     sampleIndicator(allplay::driver_alerts::handsOn, 3);
@@ -425,7 +425,7 @@ static void checkCollisionChime(DisplayView *content = nullptr) {
     sample(6); // LeadVehicle
     if (content) {
         waitForWidth(content, 1180);
-        require(publishedFlagsForWidth(1180) & ALLPLAY_CAN_EXPAND, "expand button during FCW");
+        require(!(publishedFlagsForWidth(1180) & ALLPLAY_CAN_EXPAND), "disable expand button during FCW");
     }
     require(chimeRequests == std::vector<int>({0, 1}), "native FCW request on warning");
     QElapsedTimer clear;
@@ -439,8 +439,12 @@ static void checkCollisionChime(DisplayView *content = nullptr) {
         std::fputs("PASS FCW shrink and delayed restore without stopping chime\n", stderr);
         sampleIndicator(allplay::driver_alerts::handsOn, 3);
         waitForWidth(content, 1180);
-        expandDuringWarning(content);
-        std::fputs("PASS manual expand held during wheel warning\n", stderr);
+        refuseExpansionDuringWarning(content);
+        std::fputs("PASS manual expand blocked during wheel warning\n", stderr);
+    }
+    if (content) {
+        sampleIndicator(allplay::driver_alerts::handsOn, 1);
+        waitForWidth(content, 1920);
     }
     // A short alert can clear before Qt dispatches the next layout refresh.
     sampleIndicator(allplay::driver_alerts::forwardCollision, 6);
@@ -492,14 +496,14 @@ static void checkVisualCollision(DisplayView *content) {
     sampleVisualCollision(false);
     sampleVisualCollision(true);
     waitForWidth(content, 1180);
-    expandDuringWarning(content);
+    refuseExpansionDuringWarning(content);
     const auto *event = AlertLib::instance()->dataForAlert("APP_w260_collisionWarningEvent");
     require(event, "FCW event in native alert library");
     auto *alerts = AlertList::instance();
     alerts->alertAddedByVehicle(event);
     sampleVisualCollision(false);
     QCoreApplication::processEvents();
-    require(content->size().width() == 1920, "same FCW event after manual expansion");
+    require(content->size().width() == 1180, "stay narrow while FCW event remains");
     // Re-arm even while a previous event is still on the list. The full
     // on/off pulse occurs before the layout controller runs again.
     sampleVisualCollision(true);
@@ -507,11 +511,11 @@ static void checkVisualCollision(DisplayView *content) {
     waitForWidth(content, 1180);
     alerts->alertClearedByVehicle(event);
     waitForWidth(content, 1920);
-    std::fputs("PASS visual FCW without cluster text and short repeat after manual expand\n", stderr);
+    std::fputs("PASS visual FCW without cluster text and short repeat after blocked expand\n", stderr);
 
     alerts->alertAddedByVehicle(event);
     waitForWidth(content, 1180);
-    require(publishedFlagsForWidth(1180) & ALLPLAY_CAN_EXPAND, "expand during APP_w260");
+    require(!(publishedFlagsForWidth(1180) & ALLPLAY_CAN_EXPAND), "disable expand during APP_w260");
     QElapsedTimer timer;
     timer.start();
     while (timer.elapsed() < 1100) {
@@ -537,7 +541,7 @@ static void checkFixedSize(DisplayView *content) {
     XChangeProperty(display, root, fixed, XA_CARDINAL, 32, PropModeReplace,
                     reinterpret_cast<const unsigned char *>(&enabled), 1);
     XSync(display, False);
-    waitForWidth(content, 1920);
+    refuseExpansionDuringWarning(content);
     sampleVisualCollision(false);
     sampleIndicator(allplay::driver_alerts::handsOn, 3);
     sampleVisualCollision(true);
@@ -547,7 +551,7 @@ static void checkFixedSize(DisplayView *content) {
     while (timer.elapsed() < 350) {
         usleep(10000);
         QCoreApplication::processEvents();
-        require(content->size().width() == 1920, "fixed size during wheel and FCW warnings");
+        require(content->size().width() == 1180, "fixed size cannot mask wheel and FCW warnings");
     }
     XDeleteProperty(display, root, fixed);
     XSync(display, False);
@@ -555,7 +559,7 @@ static void checkFixedSize(DisplayView *content) {
     sampleIndicator(allplay::driver_alerts::handsOn, 1);
     sampleVisualCollision(false);
     waitForWidth(content, 1920);
-    std::fputs("PASS fixed size during FCW and wheel warnings, adaptive sizing restored\n", stderr);
+    std::fputs("PASS FCW and wheel warnings override fixed size, adaptive sizing restored\n", stderr);
 }
 
 // Only the normal notification stack at +0x10 is used by this 200.11 slot.

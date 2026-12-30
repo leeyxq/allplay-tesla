@@ -211,7 +211,7 @@ int main(void) {
     CHECK(take_wake(wake) == 1 && rootd_control_take_usb() == 0);
     CHECK(rootd_control_take_usb() == -1);
 
-    // A legacy OTA request must not wake the daemon or consume the next command.
+    // Advanced switches are independent of Bluetooth and hotspot readiness.
     submit(sender, "va-block on\n");
     submit(sender, "sim-share on\n");
     CHECK(take_wake(wake) == 1 && !rootd_control_pending() && !atomic_load(&pauses));
@@ -408,16 +408,18 @@ int main(void) {
     CHECK(take_wake(wake) == 1 && rootd_control_quiet());
     submit(sender, "rx display quiet"); // renew without waking the main thread
     submit(sender, "rx inputs waiting");
-    CHECK(take_wake(wake) == 1 && !rootd_control_quiet());
+    submit(sender, "rx display awake"); // unverified link cannot clear the quiet lease
+    submit(sender, "rx idle");
+    wait_beats(previous + 3, RX_IDLE);
+    CHECK(rootd_control_quiet());
     submit(sender, "rx inputs ready");
     submit(sender, "rx display quiet");
-    CHECK(take_wake(wake) == 1 && rootd_control_quiet());
     submit(sender, "rx connecting");
     CHECK(take_wake(wake) == 1 && !rootd_control_quiet());
     submit(sender, "rx active");
     submit(sender, "rx display quiet");
     submit(sender, "rx active");
-    wait_beats(previous + 5, RX_ACTIVE);
+    wait_beats(previous + 6, RX_ACTIVE);
     CHECK(!rootd_control_quiet());
     submit(sender, "rx idle");
     submit(sender, "rx display quiet");

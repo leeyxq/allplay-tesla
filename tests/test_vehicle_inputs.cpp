@@ -206,10 +206,16 @@ void transport(const VehicleState &state) {
         quiet.quietDisplay = true;
         CHECK(host.publish(quiet) && !host.key(WheelAction::Next, true));
         CHECK(read() && !message.state.fix.valid && message.state.rightHandDrive == 1);
-        CHECK(message.state.quietDisplay);
+        CHECK(message.state.quietDisplay && message.state.displayKnown);
+        auto awake = quiet;
+        awake.quietDisplay = false;
+        CHECK(host.publish(awake) && read() && !message.state.displayKnown);
+        awake.displayKnown = quiet.displayKnown = true;
+        CHECK(host.publish(awake) && read() && message.state.displayKnown && !message.state.quietDisplay);
         pump.request(11, false);
         CHECK(poll() && host.session() == 11);
         CHECK(host.publish(quiet) && read() && !message.state.fix.valid && !message.state.quietDisplay);
+        CHECK(!message.state.displayKnown);
         CHECK(!message.state.status.requested && std::isnan(message.state.status.rangeKm));
         pump.request(11, false, true, outsideField);
         CHECK(poll() && host.requestedStatus() == outsideField && !host.wantsLocation());

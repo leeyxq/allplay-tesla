@@ -18,8 +18,7 @@ constexpr const char *watched[] = {
     distractionEnabled, drowsinessEnabled
 };
 
-// Keep simultaneous warnings distinct. A manual expansion covers only the
-// warnings already present at the time of the tap.
+// Every active source requires the cluster, including overlapping alerts.
 using Mask = unsigned;
 enum : Mask {
     AlertImage = 1u << 0, Takeover = 1u << 1, TakeoverNow = 1u << 2,

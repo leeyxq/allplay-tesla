@@ -95,7 +95,8 @@ class QtCarInputs final : public QObject {
     VehicleTrace vehicleTrace;
     QPointer<QObject> steering;
     uint64_t session = 0;
-    bool captured = false;
+    bool captured = false, slowPoll = false;
+    int pollTimer = 0;
 
     static bool sendKey(void *opaque, WheelAction action, bool down) {
         auto &self = *static_cast<QtCarInputs *>(opaque);
@@ -114,10 +115,19 @@ class QtCarInputs final : public QObject {
                                              active);
             if (!active) {
                 const auto panel = readQtCarValue(qtcar_display::display);
-                state.quietDisplay = panel.type() == QVariant::Int &&
-                                     qtcar_display::quietDisplay(panel.toInt());
+                const int value = panel.type() == QVariant::Int ? panel.toInt() : -1;
+                state.displayKnown = qtcar_display::knownDisplay(value);
+                state.quietDisplay = qtcar_display::quietDisplay(value);
             }
             const bool sent = host.publish(state);
+            // Match the idle client's 150 ms request rate. Even the slow
+            // interval stays well inside the 750 ms bidirectional lease.
+            bool slow = sent && !active && state.quietDisplay;
+            if (slow != slowPoll) {
+                if (pollTimer) killTimer(pollTimer);
+                slowPoll = slow;
+                pollTimer = startTimer(slow ? 150 : 50);
+            }
             if (active) vehicleTrace.record(state, motion);
             if (gps) gpsTrace.record(info, state.fix.valid, sent);
         }
@@ -134,7 +144,7 @@ public:
         : QObject(parent), steering(installSteeringControls(this, sendKey, this)) {
         std::fputs("AllPlay GPS view diagnostics=v26 source=LOC_geoLat/Lon motion=1 ev=1 calls=1\n", stderr);
         host.pollHost();
-        startTimer(50);
+        pollTimer = startTimer(50);
     }
     ~QtCarInputs() override { setSteeringConnected(steering, false); }
     const VehicleLink &link() const { return host; }

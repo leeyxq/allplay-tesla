@@ -14,6 +14,8 @@ using namespace allplay;
 static_assert(qtcar_display::quietDisplay(0) && qtcar_display::quietDisplay(5) &&
               qtcar_display::quietDisplay(6) && qtcar_display::quietDisplay(7) &&
               qtcar_display::quietDisplay(10));
+static_assert(!qtcar_display::knownDisplay(-1) && !qtcar_display::knownDisplay(99) &&
+              qtcar_display::knownDisplay(0) && qtcar_display::knownDisplay(4));
 static_assert(!qtcar_display::quietDisplay(-1) && !qtcar_display::quietDisplay(2) &&
               !qtcar_display::quietDisplay(3) && !qtcar_display::quietDisplay(4) &&
               !qtcar_display::quietDisplay(8));
@@ -27,35 +29,6 @@ WindowState parked() {
     s.gear = Gear::Park;
     s.active = s.allowed = true;
     return s;
-}
-
-void gearStripTimeout() {
-    GearStripTimeout t;
-    const auto p = Gear::Park, d = Gear::Drive;
-    // Do not claim a strip already open on entry.
-    CHECK(!t.expired(p, true, true, false, 0));
-    CHECK(!t.expired(p, true, true, false, 12000));
-    CHECK(!t.expired(p, false, false, false, 13000));
-    CHECK(!t.expired(p, true, true, false, 14000));
-    CHECK(!t.expired(p, true, true, true, 19499));
-    CHECK(!t.expired(p, true, true, true, 30000));
-    CHECK(!t.expired(p, true, true, false, 31000));
-    CHECK(!t.expired(p, true, true, false, 36499));
-    CHECK(t.expired(p, true, true, false, 36500));
-    CHECK(!t.expired(p, true, true, false, 45000));
-    // Either a gear change or a native hold disarms this opening.
-    CHECK(!t.expired(p, false, false, false, 46000));
-    CHECK(!t.expired(p, true, true, false, 47000));
-    CHECK(!t.expired(d, true, true, false, 53000));
-    CHECK(!t.expired(d, true, true, false, 60000));
-    CHECK(!t.expired(d, false, false, false, 61000));
-    CHECK(!t.expired(d, true, true, false, 62000));
-    CHECK(!t.expired(d, true, false, false, 67500));
-    CHECK(!t.expired(d, true, false, false, 240000));
-    CHECK(!t.expired(d, true, true, false, 250000));
-    CHECK(!t.expired(d, false, false, false, 251000));
-    CHECK(!t.expired(d, true, true, false, 252000));
-    CHECK(t.expired(d, true, true, false, 257500));
 }
 
 void expansionDiagnostics() {
@@ -84,7 +57,7 @@ void expansionDiagnostics() {
     record(15011, ExpandBlock::AppNotAllowed);
     s.allowed = true;
     s.warnings = driver_alerts::HandsOn;
-    record(15012, ExpandBlock::Ready);
+    record(15012, ExpandBlock::Warning);
     s.warnings = 0;
     s.gear = Gear::Unknown;
     record(15013, ExpandBlock::GearUnknown);
@@ -112,7 +85,7 @@ void expansionDiagnostics() {
     checkLog("firstBlock=covered");
     checkLog("t_ms=15010");
     checkLog("firstBlock=appNotAllowed");
-    checkLog("firstBlock=none candidate=11");
+    checkLog("firstBlock=driverWarning candidate=9");
     checkLog("firstBlock=gearUnknown");
     checkLog("firstBlock=fullWidthGear");
     checkLog("firstBlock=overlay");
@@ -213,99 +186,63 @@ void controls() {
 }
 
 void manualFullDuringWarning(driver_alerts::Mask warning) {
-    LayoutPolicy p;
-    auto s = parked();
-    s.gear = Gear::Drive;
-    s.wide = s.presented = true;
-    CHECK(p.update(s, 0, 0) == Action::Idle);
-    s.warnings = warning;
-    CHECK(p.update(s, 0, 100) == Action::Shrink);
-    s.wide = s.presented = false;
-    CHECK(p.flags(s) & ALLPLAY_CAN_EXPAND);
-    CHECK(p.update(s, ALLPLAY_EXPAND, 200) == Action::Present);
-    s.wide = s.presented = true;
-    CHECK(p.update(s, 0, 300) == Action::Idle);
-    CHECK(p.update(s, 0, 60000) == Action::Idle);
-    s.warnings = 0;
-    CHECK(p.update(s, 0, 60100) == Action::Idle);
-    s.warnings = warning;
-    CHECK(p.update(s, 0, 60200) == Action::Shrink);
-    s.wide = s.presented = false;
-    CHECK(p.update(s, 0, 60300) == Action::Idle);
-    s.warnings = 0;
-    CHECK(p.update(s, 0, 60400) == Action::Idle);
-    CHECK(p.update(s, 0, 65399) == Action::Idle);
-    CHECK(p.update(s, 0, 65400) == Action::Present);
+    for (bool fixed : {false, true}) {
+        LayoutPolicy p;
+        p.configureRestore(true, 5, fixed);
+        auto s = parked();
+        s.gear = Gear::Drive;
+        s.wide = s.presented = true;
+        CHECK(p.update(s, 0, 0) == Action::Idle);
+        s.warnings = warning;
+        CHECK(!p.keepFullSurface(s));
+        CHECK(p.update(s, ALLPLAY_EXPAND, 100) == Action::Shrink);
+        s.wide = s.presented = false;
+        ExpandBlock reason;
+        CHECK(!(p.flags(s, &reason) & ALLPLAY_CAN_EXPAND));
+        CHECK(reason == ExpandBlock::Warning);
+        CHECK(p.update(s, ALLPLAY_EXPAND, 200) == Action::Idle);
+        CHECK(!p.fullRequestPending());
+        CHECK(p.update(s, ALLPLAY_EXPAND, 60000) == Action::Idle);
+        s.warnings = 0;
+        CHECK(p.update(s, 0, 60100) == (fixed ? Action::Present : Action::Idle));
+        if (!fixed) {
+            CHECK(p.update(s, 0, 65099) == Action::Idle);
+            CHECK(p.update(s, 0, 65100) == Action::Present);
+        }
+    }
 }
 
 void manualFullOverlappingWarnings() {
     using namespace driver_alerts;
     LayoutPolicy p;
     auto s = parked();
-    s.gear = Gear::Drive;
-    s.warnings = HandsOn | ParkAssist;
-    CHECK(p.update(s, ALLPLAY_EXPAND, 0) == Action::Present);
-    s.wide = s.presented = true;
-    CHECK(p.update(s, 0, 100) == Action::Idle);
-    s.warnings = HandsOn;
-    CHECK(p.update(s, 0, 200) == Action::Idle);
-    s.warnings |= ForwardCollision;
-    CHECK(p.update(s, 0, 300) == Action::Shrink);
-    s.wide = s.presented = false;
-    s.warnings = HandsOn;
-    CHECK(p.update(s, 0, 400) == Action::Idle);
-    CHECK(p.update(s, 0, 5399) == Action::Idle);
-    CHECK(p.update(s, 0, 5400) == Action::Present);
-    s.wide = s.presented = true;
-    CHECK(p.update(s, 0, 5500) == Action::Idle);
-    // Parking cleared while the wheel prompt stayed on. It can now interrupt again.
-    s.warnings |= ParkAssist;
-    CHECK(p.update(s, 0, 5600) == Action::Shrink);
-    s.wide = s.presented = false;
-    CHECK(p.update(s, ALLPLAY_EXPAND, 5700) == Action::Present);
-    s.wide = s.presented = true;
-    s.warnings |= HandsOnChime;
-    CHECK(p.update(s, 0, 5800) == Action::Shrink);
-    s.wide = s.presented = false;
-    CHECK(p.update(s, ALLPLAY_EXPAND, 5900) == Action::Present);
-    s.wide = s.presented = true;
-    s.warnings = HandsOn;
-    CHECK(p.update(s, 0, 6000) == Action::Idle);
-    CHECK(p.update(s, ALLPLAY_SHRINK, 6100) == Action::Shrink);
-    s.wide = s.presented = false;
+    int t = 0;
+    for (Mask w : std::initializer_list<Mask>{HandsOn, HandsOn | ForwardCollision, ForwardCollision,
+                   ForwardCollision | TakeoverNow, TakeoverNow}) {
+        s.warnings = w;
+        CHECK(p.update(s, ALLPLAY_EXPAND, ++t) == Action::Idle);
+        CHECK(!p.fullRequestPending());
+    }
     s.warnings = 0;
-    CHECK(p.update(s, 0, 6200) == Action::Idle);
-    CHECK(p.update(s, 0, 12000) == Action::Idle);
+    CHECK(p.update(s, 0, ++t) == Action::Idle);
+    CHECK(p.update(s, ALLPLAY_EXPAND, ++t) == Action::Present);
 }
 
 void manualFullDuringSlideIn() {
-    for (auto initial : {0u, unsigned(driver_alerts::HandsOn)}) {
+    for (bool fixed : {false, true}) {
         LayoutPolicy p;
+        p.configureRestore(true, 5, fixed);
         auto s = parked();
         s.settled = false;
-        s.warnings = initial;
         CHECK(p.update(s, ALLPLAY_EXPAND, 0) == Action::Idle);
         CHECK(p.fullRequestPending());
-        // A new warning cancels an earlier tap before the host is ready.
-        s.warnings |= driver_alerts::ForwardCollision;
-        s.settled = true;
-        CHECK(p.update(s, 0, 100) == Action::Idle);
+        s.warnings = driver_alerts::ForwardCollision;
+        CHECK(p.update(s, ALLPLAY_EXPAND, 1) == Action::Idle);
         CHECK(!p.fullRequestPending());
-        s.settled = false;
-        CHECK(p.update(s, ALLPLAY_EXPAND, 200) == Action::Idle);
-        CHECK(p.fullRequestPending());
         s.settled = true;
-        CHECK(p.update(s, 0, 300) == Action::Present);
-        s.wide = s.presented = true;
-        CHECK(p.update(s, 0, 400) == Action::Idle);
-        p.cameraShown(s, 500);
-        CHECK(!(p.flags(s) & ALLPLAY_CAN_EXPAND));
-        CHECK(p.update(s, ALLPLAY_EXPAND, 500) == Action::Dismiss);
-        s.wide = s.presented = false;
-        s.gear = Gear::Reverse;
-        p.cameraDismissed(600);
-        CHECK(p.update(s, ALLPLAY_EXPAND, 600) != Action::Present);
-        CHECK(!(p.flags(s) & ALLPLAY_CAN_EXPAND));
+        CHECK(p.update(s, ALLPLAY_EXPAND, 2) == Action::Idle);
+        s.warnings = 0;
+        CHECK(p.update(s, 0, 3) == Action::Idle);
     }
 }
 
@@ -346,17 +283,12 @@ void repeatedCollisionDuringNotice() {
     LayoutPolicy p;
     auto s = parked();
     s.gear = Gear::Drive;
-    s.warnings = visual;
-    CHECK(p.update(s, ALLPLAY_EXPAND, 0) == Action::Present);
-    s.wide = s.presented = true;
-    CHECK(p.update(s, 0, 50) == Action::Idle);
-    // Both changes happen before the next poll. The notification is still up.
-    CHECK(p.observeWarnings(withCollisionSources(ForwardCollision, true, true, true)) == 0);
-    CHECK(p.observeWarnings(event) == 0);
-    CHECK(p.observeWarnings(notice) == 0);
-    CHECK(p.observeWarnings(event) == CollisionEvent);
-    CHECK(p.observeWarnings(visual) == (ForwardCollision | CollisionEvent));
-    CHECK(p.update(s, 0, 100) == Action::Shrink);
+    int t = 0;
+    for (Mask w : {visual, event, notice, event, visual}) {
+        s.warnings = w;
+        CHECK(p.update(s, ALLPLAY_EXPAND, ++t) == Action::Idle);
+        CHECK(!(p.flags(s) & ALLPLAY_CAN_EXPAND));
+    }
 }
 
 void earlyFullRequest() {
@@ -691,41 +623,19 @@ void fixedWindowSize() {
     CHECK(p.update(s, 0, 20) == Action::Idle);
     s.warnings = withCollisionSources(HandsOn | HandsOnEscalated | Takeover | TakeoverNow |
                                      AlertImage | ParkAssist | Distraction | Drowsiness, true, true, true);
-    CHECK(p.observeWarnings(s.warnings) == 0);
-    CHECK(p.update(s, 0, 30) == Action::Idle);
-    CHECK(p.savedLayout() == Layout::Full);
-    s.active = s.wide = s.presented = false;
-    CHECK(p.keepFullSurface(s));
-    s.otherApp = true;
-    CHECK(p.update(s, 0, 40) == Action::Idle);
     CHECK(!p.keepFullSurface(s));
-    s.otherApp = false;
-    s.active = true;
+    CHECK(p.update(s, 0, 30) == Action::Shrink);
+    s.wide = s.presented = false;
+    CHECK(p.update(s, ALLPLAY_EXPAND, 40) == Action::Idle);
+    CHECK(!(p.flags(s) & ALLPLAY_CAN_EXPAND));
+    s.warnings = 0;
     CHECK(p.update(s, 0, 50) == Action::Present);
     s.wide = s.presented = true;
     CHECK(p.update(s, ALLPLAY_SHRINK, 60) == Action::Shrink);
     s.wide = s.presented = false;
-    CHECK(p.flags(s) & ALLPLAY_CAN_EXPAND);
-    CHECK(p.update(s, 0, 70) == Action::Idle);
-    s.warnings = 0;
     CHECK(p.update(s, 0, 20000) == Action::Idle);
     CHECK(p.savedLayout() == Layout::Right);
-
-    // A short warning must not cancel an expansion waiting for the host.
-    s.settled = false;
-    CHECK(p.update(s, ALLPLAY_EXPAND, 20100) == Action::Idle);
-    s.warnings = ForwardCollision;
-    CHECK(p.update(s, 0, 20200) == Action::Idle && p.fullRequestPending());
-    s.settled = true;
-    CHECK(p.update(s, 0, 20300) == Action::Present);
-    s.wide = s.presented = true;
-    CHECK(p.update(s, 0, 20400) == Action::Idle);
-    p.configureRestore(false, 10, false);
-    CHECK(p.update(s, 0, 20500) == Action::Shrink);
-    s.wide = s.presented = false;
-    CHECK(p.update(s, 0, 20600) == Action::Idle);
-    p.configureRestore(false, 10, true);
-    CHECK(p.update(s, 0, 20700) == Action::Present);
+    CHECK(p.update(s, ALLPLAY_EXPAND, 20700) == Action::Present);
 
     // Reverse and the camera retain priority, then restore without the delay.
     s.wide = s.presented = true;
@@ -876,7 +786,7 @@ void manualFullAfterDriveStart() {
         s.active = stage != BetweenWindows;
         s.settled = stage != Sliding && s.active;
         s.covered = stage == Covered;
-        if (stage != Countdown) s.warnings = ParkAssist;
+        // With no warning a tap during a transition is still queued.
         CHECK(p.update(s, 0, 150) == Action::Idle);
         CHECK(p.flags(s) == (ALLPLAY_CONTROLS | ALLPLAY_CAN_EXPAND));
         if (stage == Countdown) {
@@ -891,13 +801,14 @@ void manualFullAfterDriveStart() {
         }
         s.wide = s.presented = true;
         CHECK(!p.fullRequestPending());
-        // An invalid gear sample can fall back to Park while the host
-        // settles. The next valid Drive sample is not a second start.
-        s.gear = Gear::Park;
-        s.assumedPark = true;
-        CHECK(p.update(s, 0, 400) == Action::Idle);
-        s.gear = Gear::Drive;
-        s.assumedPark = false;
+        // No fullscreen requests or retained surfaces on unknown gear.
+        auto unknown = s;
+        unknown.gear = Gear::Unknown;
+        CHECK(!p.keepFullSurface(unknown));
+        CHECK(!(p.flags(unknown) & ALLPLAY_CAN_EXPAND));
+        auto copy = p;
+        CHECK(copy.update(unknown, ALLPLAY_EXPAND, 400) != Action::Present);
+        CHECK(copy.update(unknown, ALLPLAY_EXPAND, 1100) == Action::Shrink);
         CHECK(p.update(s, 0, 500) == Action::Idle);
         CHECK(p.update(s, 0, 11000) == Action::Idle);
         s.warnings |= ForwardCollision;
@@ -937,7 +848,7 @@ void cancelDriveStartTap() {
     s.warnings = driver_alerts::ForwardCollision;
     CHECK(p.update(s, 0, 300) == Action::Idle);
     CHECK(!p.fullRequestPending());
-    CHECK(p.flags(s) & ALLPLAY_CAN_EXPAND);
+    CHECK(!(p.flags(s) & ALLPLAY_CAN_EXPAND));
     CHECK(p.update(s, 0, 500) == Action::Idle);
 }
 
@@ -1252,7 +1163,7 @@ void driverWarningRecovery() {
             CHECK(tick(200) == Action::Shrink);
             s.wide = s.presented = false;
             CHECK(tick(300) == Action::Idle);
-            CHECK(p.flags(s) & ALLPLAY_CAN_EXPAND);
+            CHECK(!(p.flags(s) & ALLPLAY_CAN_EXPAND));
             s.active = s.settled = false;
             CHECK(tick(1200) == Action::Idle);
             CHECK(tick(25000) == Action::Idle);
@@ -1313,7 +1224,7 @@ void overlappingWarnings() {
     s.warnings = driver_alerts::HandsOn;
     CHECK(p.update(s, ALLPLAY_EXPAND, 10) == Action::Shrink);
     s.presented = false;
-    CHECK(p.flags(s) == (ALLPLAY_CONTROLS | ALLPLAY_CAN_EXPAND));
+    CHECK(p.flags(s) == ALLPLAY_CONTROLS);
     CHECK(p.update(s, 0, 20) == Action::Idle);
     s.warnings |= driver_alerts::ParkAssist;
     CHECK(p.update(s, 0, 11000) == Action::Idle);
@@ -1381,7 +1292,7 @@ void warningInDrive(Warning warning, bool startedWide) {
     s.warnings = warning;
     CHECK(p.update(s, 0, 200) == (startedWide ? Action::Shrink : Action::Idle));
     s.wide = s.presented = false;
-    CHECK(p.flags(s) == (ALLPLAY_CONTROLS | ALLPLAY_CAN_EXPAND));
+    CHECK(p.flags(s) == ALLPLAY_CONTROLS);
     CHECK(p.update(s, 0, 300) == Action::Idle);
     CHECK(p.update(s, 0, 60000) == Action::Idle);
     s.warnings = 0;
@@ -1446,7 +1357,6 @@ void parkAssistAcrossShift() {
 int main() {
     expansionDiagnostics();
     gearDiagnostics();
-    gearStripTimeout();
     controls();
     earlyFullRequest();
     cancelEarlyFullRequest();

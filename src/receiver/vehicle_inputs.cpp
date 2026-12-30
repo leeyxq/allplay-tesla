@@ -65,7 +65,7 @@ void VehicleInputs::configure(core::airplay::ReceiverConfig &config) {
 }
 
 void VehicleInputs::clear() {
-    panelQuiet = false;
+    panelQuiet = panelKnown = false;
     prompt.clear();
     std::lock_guard<std::mutex> lock(mutex);
     latest = {};
@@ -113,6 +113,7 @@ void VehicleInputs::poll(core::airplay::Receiver &rx) {
         if (message.kind == VehicleMessage::State) {
             const auto &state = message.state;
             panelQuiet = state.quietDisplay;
+            panelKnown = state.displayKnown;
             if (state.rightHandDrive == 0 || state.rightHandDrive == 1)
                 rhd = state.rightHandDrive != 0;
             if (current && state.night >= 0 && state.night <= 1 && night != state.night &&

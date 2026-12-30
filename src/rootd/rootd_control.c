@@ -116,9 +116,9 @@ static void set_quiet(bool quiet) {
 static void heartbeat(const char *line, pid_t pid, bool *confirmed) {
     if (pid <= 0) return;
     if (!strcmp(line, "rx display quiet") || !strcmp(line, "rx display awake")) {
-        if (current == pid && seconds_now() - last_heartbeat < 6 && is_program(pid, receiver_path))
-            set_quiet(!strcmp(line, "rx display quiet") && input_ready == 1 &&
-                      receiver_idle);
+        if (current == pid && input_ready == 1 && receiver_idle &&
+            seconds_now() - last_heartbeat < 6 && is_program(pid, receiver_path))
+            set_quiet(!strcmp(line, "rx display quiet"));
         return;
     }
     if (!strcmp(line, "rx stopped")) {
@@ -136,7 +136,7 @@ static void heartbeat(const char *line, pid_t pid, bool *confirmed) {
         if (current != pid || seconds_now() - last_heartbeat >= 6 ||
             !is_program(pid, receiver_path)) return;
         int value = !strcmp(line, "rx inputs ready");
-        if (!value) set_quiet(false);
+        // A missing sample cannot wake the panel or renew its six-second lease.
         *confirmed = value;
         if (input_ready != value) {
             input_ready = value;
@@ -278,7 +278,7 @@ static void receive_one(bool *confirmed) {
         if (usb) {
             usb_diagnostics = !strcmp(cmd, "usb-diagnostics on");
             usb_expires = seconds_now() + 3;
-        } else {
+        } else if (share) {
             sim_share = !strcmp(cmd, "sim-share on");
             share_expires = seconds_now() + 3;
         }

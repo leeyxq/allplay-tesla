@@ -90,12 +90,13 @@ static void release(int *fd) {
 typedef struct {
     pid_t pid;
     int video, events;
-    bool loopback;
+    bool loopback, idle;
     enum { QEMU_VIEW, PREVIEW, HIDDEN_PREVIEW, QTCAR_NATIVE } mode;
     // The demo goes directly to the viewer. For AllPlay keep a complete
     // frame boundary so a replacement viewer never starts mid-pixel.
     unsigned char *frame;
     size_t used, size, sent, last_size;
+    long long last_input;
 } Source;
 
 static int start_source(Source *s) {
@@ -113,6 +114,8 @@ static int start_source(Source *s) {
     }
     release(&video[1]);
     release(&events[0]);
+    s->idle = false;
+    s->last_input = 0;
     s->video = video[0];
     s->events = events[1];
     s->used = s->sent = 0;
@@ -166,7 +169,7 @@ static int relay(Source *s, int output) {
         if (n < 0 && errno == EAGAIN) {
             struct pollfd fd = {sending ? output : s->video, sending ? POLLOUT : POLLIN, 0};
             // A new frame wakes poll immediately. Avoid ten idle ticks per second.
-            if (poll(&fd, 1, !sending && !s->used ? 500 : 100) <= 0) break;
+            if (poll(&fd, 1, !sending && !s->used ? (s->idle ? 1000 : 500) : 100) <= 0) break;
             continue;
         }
         if (n <= 0) return sending ? VIEW_LOST : SOURCE_LOST;
@@ -177,12 +180,22 @@ static int relay(Source *s, int output) {
                 s->size = 4;
             }
         } else {
+            // The receiver already emits a 2s idle pulse on this pipe.
+            // Track progress without another timer, pipe or polling thread.
+            if (!s->used) s->last_input = millis();
             s->used += (size_t)n;
             if (s->size == 4 && s->used == 4) {
                 unsigned width = s->frame[0] | (s->frame[1] << 8);
                 const unsigned flags = s->frame[2] | ((unsigned)s->frame[3] << 8);
+                s->idle = false;
+                if (s->mode == QTCAR_NATIVE && !s->loopback && !flags &&
+                    width == CARPLAY_DIRECT_PULSE) {
+                    s->used = 0;
+                    continue;
+                }
                 if (s->mode == QTCAR_NATIVE && !s->loopback &&
                     width == CARPLAY_IDLE_PULSE && !flags) {
+                    s->idle = true;
                     if (s->last_size) carplay_discard_pixels(s->frame, s->last_size);
                     s->last_size = 0;
                     continue;
@@ -274,13 +287,14 @@ int main(int argc, char **argv) {
         if (setenv("CARPLAY_PREVIEW", "1", 1)) { perror("setenv"); return 1; }
     } else unsetenv("CARPLAY_PREVIEW");
     if (native && !source.loopback) {
-        if (setenv("ALLPLAY_IDLE_PULSE", "1", 1) ||
+        if (setenv("ALLPLAY_DIRECT_PULSE", "1", 1) || setenv("ALLPLAY_IDLE_PULSE", "1", 1) ||
             setenv("ALLPLAY_RAW_TIMING", "1", 1) || setenv("ALLPLAY_RAW_DECODER", "1", 1) ||
             setenv("ALLPLAY_RAW_CODEC", "1", 1)) {
             perror("setenv");
             return 1;
         }
     } else {
+        unsetenv("ALLPLAY_DIRECT_PULSE");
         unsetenv("ALLPLAY_IDLE_PULSE");
         unsetenv("ALLPLAY_RAW_TIMING");
         unsetenv("ALLPLAY_RAW_DECODER");
@@ -320,6 +334,7 @@ int main(int argc, char **argv) {
     unsigned generation = 0;
     int backoff = 1;
     RestartWindow failures = {0};
+    bool awaiting_redraw = false;
     while (!shutdown_requested()) {
         pid_t view = 0;
         int output = -1, heartbeat = -1;
@@ -341,11 +356,21 @@ int main(int argc, char **argv) {
             if (!alive(&view)) { status = VIEW_LOST; break; }
             char pulses[64];
             ssize_t count = read(heartbeat, pulses, sizeof pulses);
-            if (count > 0) last_frame = millis();
+            if (count > 0) {
+                last_frame = millis();
+                awaiting_redraw = false;
+            }
             else if (count == 0) { status = VIEW_LOST; break; }
             else if (errno != EAGAIN && errno != EINTR) { perror("frame heartbeat"); break; }
             if (millis() - last_frame >= 20000) {
                 fputs("No frame heartbeat for 20s\n", stderr);
+                // A wedged viewer can fill the output pipe. A complete
+                // buffered frame or recent input justifies one viewer-only
+                // recovery. No redraw from its replacement escalates to both.
+                if (native && !source.loopback && !awaiting_redraw &&
+                    (source.used == source.size ||
+                     (source.last_input && millis() - source.last_input <= 5000)))
+                    status = VIEW_LOST;
                 break;
             }
             carplay_limit_log(log_limit);
@@ -366,6 +391,7 @@ int main(int argc, char **argv) {
                 fprintf(stderr, "retaining AllPlay pid %ld\n", (long)source.pid);
             }
         }
+        awaiting_redraw = retained;
         if (!retained) {
             stop_pair(source.pid, view);
             source.pid = 0;

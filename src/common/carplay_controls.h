@@ -62,6 +62,8 @@ static inline CarplayDecoder carplay_raw_decoder(uint32_t tag) {
 // Zero width is never a video frame. Negotiated native receivers send only
 // this four-byte header to keep a cached waiting page alive end-to-end.
 #define CARPLAY_IDLE_PULSE 0u
+// Negotiated supervisor-only heartbeat during direct VA presentation.
+#define CARPLAY_DIRECT_PULSE 1u
 static inline uint32_t carplay_raw_timing(bool fresh, int64_t arrival_us) {
     if (!fresh) return CARPLAY_TIMED_FRAME;
     if (arrival_us <= 0) return 0;

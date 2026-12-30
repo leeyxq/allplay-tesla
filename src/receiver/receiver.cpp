@@ -406,6 +406,7 @@ struct Pump {
     allplay::VideoMetrics metrics{};
     const bool nativeTags = pipeFlagEnabled("ALLPLAY_RAW_TIMING");
     const bool idlePulse = nativeTags && pipeFlagEnabled("ALLPLAY_IDLE_PULSE");
+    const bool directPulse = nativeTags && pipeFlagEnabled("ALLPLAY_DIRECT_PULSE");
     // Older supervisors validate all 16 low bits as the frame width.
     const bool decoderTags = nativeTags && pipeFlagEnabled("ALLPLAY_RAW_DECODER");
     const bool codecTags = decoderTags && pipeFlagEnabled("ALLPLAY_RAW_CODEC");
@@ -516,13 +517,15 @@ struct Pump {
                      pacing ? "on" : "off", nativeMaxFps);
         bool active = false;
         uint64_t source = 0;
+        Clock::time_point nextDirectPulse{};
         while (!stopping) {
             inputs.poll(rx);
             const bool connected = rx.sessionActive();
             const bool connecting = !connected && rx.connecting();
             status.update(connected, connecting);
             status.inputs(inputs.ready());
-            status.standby(!connected && !connecting && inputs.quietDisplay());
+            if (connected || connecting || inputs.displayKnown())
+                status.standby(!connected && !connecting && inputs.quietDisplay());
             auto pic = video.snapshot();
             if (active && !connected) {
                 std::fprintf(stderr, "video decoded=%llu written=%llu mean_decode_to_submit_us=%lld\n",
@@ -588,6 +591,14 @@ struct Pump {
                     const bool hardware = page == Page::Video && pic.frame->format == AV_PIX_FMT_VAAPI;
                     NativeVideo::Timings timings{};
                     if (hardware && output.present(pic.frame.get(), fresh, split, arrival, &timings, pic.codec)) {
+                        // VA-API bypasses the raw video pipe. At a frame boundary
+                        // send an atomic nonblocking hint to the supervisor only.
+                        if (directPulse && Clock::now() >= nextDirectPulse) {
+                            const uint32_t pulse = CARPLAY_DIRECT_PULSE;
+                            if (write(1, &pulse, sizeof pulse) < 0 && errno != EAGAIN &&
+                                errno != EINTR) return 1;
+                            nextDirectPulse = Clock::now() + 2s;
+                        }
                         touch.image = nativeContent;
                         if (fresh) reportFrame(&timings);
                         measure = false;

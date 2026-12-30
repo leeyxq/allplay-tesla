@@ -2591,6 +2591,7 @@ static void qtcar_tick(void) {
 }
 #endif
 
+
 static pid_t usb_pid;
 
 static void start_usb_diagnostics(void) {
@@ -2644,7 +2645,10 @@ static void apply_switches(void) {
         next_switch_check = 0;
     }
     int bt = rootd_control_take(true);
-    if (bt >= 0) {
+    if (bt == 1 && auto_paused()) {
+        logmsg("ignoring Bluetooth activation during standby");
+        publish_switches(actual_bt, pending_switches());
+    } else if (bt >= 0) {
 #ifndef ALLPLAY_HOSTED
         front_enable_until = 0;
         if (!bt) front_phone = (FrontPhoneRetry){0};
@@ -2830,12 +2834,19 @@ static int serve(void) {
     // so read its live AP state instead of restoring a stale request.
     if (actual_bt == 1) {
         radio_request(WAKE_BT, true);
+        // Let an idle receiver publish the panel state before advertising.
+        bt_state = BT_STARTING;
+        last_bt_tick = now_ms() - 3000; // first tick eligible in 2 seconds
         publish_switches(actual_bt, 1);
-        bluetooth_enable();
+        // Until the first registration attempt, don't persist a transient
+        // "off" sample that could erase the user's choice on a second restart.
+        next_switch_check = now_ms() + 2000;
+    } else {
+        sync_switches();
+        if (!auto_paused())
+            rootd_phones_sync(ensure_bus() ? bus : NULL, DEVICES_PATH, viewer_group, NULL,
+                              adapter.path[0] ? &adapter : NULL);
     }
-    sync_switches();
-    rootd_phones_sync(ensure_bus() ? bus : NULL, DEVICES_PATH, viewer_group, NULL,
-                      adapter.path[0] ? &adapter : NULL);
     while (running) {
         bool refresh = false;
         struct pollfd p[] = {{wake, POLLIN, 0}, {info_listener, POLLIN, 0}};
@@ -2870,7 +2881,7 @@ static int serve(void) {
         front_guard_tick(requested);
 #endif
         if (requested || rootd_discovery_active()) {
-            bool available = bt_state == BT_ADVERTISING && actual_bt == 1 &&
+            bool available = !auto_paused() && bt_state == BT_ADVERTISING && actual_bt == 1 &&
                              !(pending_switches() & 1u) && !(radio.repair & WAKE_BT) &&
                              rootd_iap2_receiver_state() < RX_CONNECTING && rootd_bluetooth_running();
             bool active = rootd_discovery_active();
