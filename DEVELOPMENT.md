@@ -183,6 +183,20 @@ Mac 需要 Python 3 和 OpenSSH。静态检查还需要 GNU readelf（支持 Hom
 
 原生 QtCar 模式使用 `--qtcar-native`。`carplay-supervisor` 选择 `QTCAR_NATIVE` 模式并将该参数传给 `carplay-view`。插件使用编译宏 `ALLPLAY_QTCAR_NATIVE`。
 
+### 音乐互斥与方向盘控制
+
+接收器只对 CarPlay 音乐流（102 AAC 或明确标为 media 的 100 PCM）做互斥。非静音采样入队时申请播放，首次写入前由 `MusicFocus` 判断能否输出。成功写出非静音采样后才把切歌键交给手机。连续 800 毫秒没有这类采样时，上下键恢复原车切歌和收藏切换。长时间数字静音也会触发切换。导航、Siri 和通话不参与判断，即使它们复用同一个输出设备。
+
+手机开始播放时，接收器通过 `MediaSource::Starting` 请求新的车机状态。插件后台线程通过系统 D-Bus 向 `com.tesla.CarAssistMedia` 的 `/LocalDataValue` 发送只读请求 `com.tesla.LocalDataValue.DataGetValueRequest("GUI_mediaPlaybackStatus")`。识别 `Playing`、`Paused` 和 `Stopped`，超过 140 毫秒的样本作废。取不到有效结果时，再尝试方向盘管理器的布尔方法 `isMediaPlaying()` 或属性 `mediaPlaying`。仅在本次查询确认 `Playing`、当前为正常媒体模式且无通话时，后台线程向 `/CarAssistMedia` 的 `com.tesla.CarAssistMedia.mediaControl` 发送一次固定的 `action=pause`。请求包含空 JSON 上下文和一个字符串值字典项，签名为 `sa{sv}`。手动中键继续按用户选择的播放器处理。接收器最多等 600 毫秒确认原车已暂停。心跳不重复触发切换。原车后开始播放或未能确认暂停时，接收器拦截手机音乐、丢弃待播放数据，并在控制通道可用且无通话时发送一次独立的 `Pause`。同一段持续送来的音乐不会再次抢占播放权。
+
+若车机未提供播放状态，接收器通过后台线程只读查询 `audiod` 的 `stream-dump`。播放期间每 200 毫秒检查一次。以每次手机开始播放时的首个有效快照为基准。只有随后新增的非 AllPlay 座舱 `ROLE_MUSIC` 通道才触发暂停，防止原车暂停后保留的通道阻止手机播放。若原车已在播放或复用同一通道，可能发生混音。两种状态都不可用时暂缓手机输出，等待状态恢复。轮询和现有输出缓冲可能造成瞬间重叠。插件加载标记含 `pause=mediaControl`。日志 `AllPlay music start native=...` 记录初始状态，`pause_queued=1` 表示已安排独立暂停，`mediaControl pause reply=1` 表示收到了方法回复。接收器只根据后续状态确认暂停。`music focus=QtCar ...` 表示已停止手机音乐输出。
+
+中键在同一控制会话内记住上次音源，默认是原车。手机音乐暂停后仍可用中键恢复。此时按上下键调用原车切歌或收藏功能，也会把中键交给原车。会话更换或心跳过期后清除记录。原车电话、视频通话静音和中键特殊功能仍按原来的优先级处理。
+
+手机停播后，为识别触屏切回原车，后台线程每 500 毫秒检查有无新启用的原车音乐通道，直到检测到切换、手机恢复播放或连接结束。如果固件缺少播放状态，原车又一直复用同一条已启用的通道，系统可能无法识别触屏切换。
+
+接收器和视图插件需要配套更新。运行 `ctest --test-dir <构建目录> -R '^(audio-route|vehicle-inputs|native-playback)$' --output-on-failure` 检查音频和播放状态传递。`tests/test_steering.sh` 使用 Qt 4.8.7 模拟方向盘，检查中键暂停恢复、同一会话内的音源切换、长按接听或挂断、语音键和连接恢复。
+
 ## 构建产物
 
 | 产物 | 源码 | 用途 |

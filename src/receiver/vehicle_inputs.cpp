@@ -66,7 +66,8 @@ void VehicleInputs::configure(core::airplay::ReceiverConfig &config) {
 
 void VehicleInputs::clear() {
     panelQuiet = panelKnown = false;
-    prompt.clear();
+    audio.prompt.clear();
+    focus.detachControls();
     std::lock_guard<std::mutex> lock(mutex);
     latest = {};
     samples.clear();
@@ -87,6 +88,13 @@ void VehicleInputs::poll(core::airplay::Receiver &rx) {
         clear();
         generation = current;
     }
+    const bool projecting = rx.sessionActive();
+    if (!projecting) {
+        audio.media.clear();
+        audio.demand.clear();
+        nativeMusic.reset();
+        focus = {};
+    }
     bool wantFix, wantMotion;
     uint32_t requestedFields;
     {
@@ -106,12 +114,22 @@ void VehicleInputs::poll(core::airplay::Receiver &rx) {
                      Clock::now() - motionRequested < 1200ms;
         if (!wantMotion) samples.clear();
     }
-    link.request(current, wantFix, rx.sessionActive(), requestedFields, prompt.active(),
-                 wantMotion, phone.load());
+    const bool demand = projecting && (audio.demand.active() || audio.media.active());
+    const auto source = focus.update(audio, nativeMusic.observe(demand), demand, current && link.ready());
+    link.request(current, wantFix, projecting, requestedFields, audio.prompt.active(),
+                 wantMotion, phone.load(), source);
+    if (!mediaDown && focus.takePause()) {
+        // Never use a toggle for the phone, even if it ignores Pause.
+        const bool sent = current && phone.load() == PhoneState::None &&
+                          rx.sendMediaKey(MediaKey::Pause, true, current);
+        if (sent) rx.sendMediaKey(MediaKey::Pause, false, current);
+        std::fprintf(stderr, "music focus=QtCar CarPlay output blocked pause_sent=%d\n", int(sent));
+    }
     VehicleMessage message;
     for (int i = 0; i < 32 && link.receive(message); ++i) {
         if (message.kind == VehicleMessage::State) {
             const auto &state = message.state;
+            focus.sample(state.nativePlayback, state.checkedStart);
             panelQuiet = state.quietDisplay;
             panelKnown = state.displayKnown;
             if (state.rightHandDrive == 0 || state.rightHandDrive == 1)

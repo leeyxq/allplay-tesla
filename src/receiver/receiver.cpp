@@ -750,7 +750,7 @@ int receive([[maybe_unused]] const char* state, bool service) {
     Video video(output);
     if (!output.device()) std::fputs("AllPlay video: using software decoder\n", stderr);
     allplay::VehicleInputs inputs;
-    auto audio = makeAudioOutput("mediaserver", "app_out_announcement", true, &inputs.prompt);
+    auto audio = makeAudioOutput("mediaserver", "app_out_announcement", true, &inputs.audio);
     if (video.ready < 0) { perror("eventfd"); return 1; }
     core::airplay::ReceiverConfig cfg;
     cfg.name = ALLPLAY_RECEIVER_NAME;

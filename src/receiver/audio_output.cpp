@@ -28,7 +28,7 @@ using Codec = core::AudioCodec;
 constexpr int rate = 48000;
 constexpr int queueChannels = 2;
 using Block = std::vector<int16_t>;
-MediaRoute cabinRoute("/var/run/audiod/audiod.sock");
+MediaRoute cabinRoute;
 
 struct Sink {
     std::string name;
@@ -37,7 +37,7 @@ struct Sink {
 };
 struct Outputs {
     Sink media, prompt;
-    PromptActivity* activity;
+    AudioActivity* activity;
 };
 
 // Owned by a single writer thread. ALSA's PipeWire plugin routes the named
@@ -49,6 +49,7 @@ public:
     Pcm() = default;
     Pcm(const Pcm&) = delete;
     ~Pcm() { close(); }
+    bool isOpen() const { return handle != nullptr; }
 
     void close() {
         if (!handle) return;
@@ -88,13 +89,12 @@ public:
     // Partial writes and back pressure are normal. Limit every wait so the
     // RTSP thread can stop a paused stream even if the server stops draining.
     int write(const Block& block, const std::atomic<bool>& stop,
-              const std::atomic<uint64_t>* permit = nullptr) {
+              const std::atomic<MusicGate>* gate = nullptr) {
         const int channels = active->channels;
         size_t offset = 0;
         auto deadline = Clock::now() + 500ms;
         while (offset < block.size() && !stop.load()) {
-            if (permit && uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(
-                    Clock::now().time_since_epoch()).count()) >= permit->load()) break;
+            if (gate && gate->load() != MusicGate::Open) break;
             if (Clock::now() >= deadline) return -ETIMEDOUT;
             auto rc = snd_pcm_writei(handle, block.data() + offset, (block.size() - offset) / channels);
             if (rc > 0) {
@@ -133,6 +133,7 @@ class Player {
 
     void run() {
         const Sink* sink = alternate && !outputs.prompt.name.empty() ? &outputs.prompt : &outputs.media;
+        const auto* gate = media && outputs.activity ? &outputs.activity->gate : nullptr;
         Pcm pcm;
         uint64_t written = 0;
         int peak = 0;
@@ -159,16 +160,39 @@ class Player {
             Block block;
             {
                 std::unique_lock<std::mutex> lock(mutex);
-                ready.wait(lock, [&]{ return stopping.load() || !queue.empty(); });
+                // Check revocation even between bursts so ALSA drops the queued
+                // tail. Never close another player's handle or mute the mixer.
+                if (gate && pcm.isOpen() && queue.empty())
+                    ready.wait_for(lock, 20ms, [&]{ return stopping.load() || !queue.empty(); });
+                else
+                    ready.wait(lock, [&]{ return stopping.load() || !queue.empty(); });
+                if (stopping.load()) break;
+                const auto permission = gate ? gate->load() : MusicGate::Open;
+                if (permission != MusicGate::Open) {
+                    if (permission == MusicGate::Blocked || !outputs.activity->demand.active()) {
+                        dropped += queued / queueChannels;
+                        queue.clear();
+                        queued = 0;
+                    } else if (!pcm.isOpen()) {
+                        // Keep the bounded first burst pending arbitration.
+                        ready.wait_for(lock, 10ms, [&]{ return stopping.load(); });
+                    }
+                    lock.unlock();
+                    pcm.close();
+                    prebuffer = true;
+                    continue;
+                }
+                if (queue.empty()) continue;
                 // iPhone AAC arrives in bursts of 18 packets (~384 ms). Leave
                 // headroom for network jitter before consuming the first burst.
-                if (prebuffer && !stopping.load()) {
+                if (prebuffer) {
                     ready.wait_for(lock, music ? 75ms : 80ms, [&]{
                         return stopping.load() || (!music && queued >= 3840 * queueChannels);
                     });
                     prebuffer = false;
                 }
                 if (stopping.load()) break;
+                if (gate && gate->load() != MusicGate::Open) continue;
                 block = std::move(queue.front());
                 queue.pop_front();
                 queued -= block.size();
@@ -176,7 +200,7 @@ class Player {
             const size_t frames = block.size() / queueChannels;
             bool opened = pcm.open(*sink);
             if (!opened && sink == &outputs.prompt) {
-                if (outputs.activity) outputs.activity->clear();
+                if (outputs.activity) outputs.activity->prompt.clear();
                 // Keep this prompt audible on systems missing the navigation PCM.
                 // A new SETUP gets a fresh attempt at the dedicated output.
                 sink = &outputs.media;
@@ -191,10 +215,10 @@ class Player {
                 block.resize(frames);
             }
             auto previousUnderruns = pcm.underruns;
-            const int n = opened ? pcm.write(block, stopping) : -ENODEV;
+            const int n = opened ? pcm.write(block, stopping, gate) : -ENODEV;
             if (sink == &outputs.prompt && outputs.activity) {
-                if (n < 0) outputs.activity->clear();
-                else if (n > 0 && !stopping.load()) outputs.activity->written();
+                if (n < 0) outputs.activity->prompt.clear();
+                else if (n > 0 && !stopping.load()) outputs.activity->prompt.written();
             }
             if (n < 0) {
                 if (opened) std::fprintf(stderr, "playback write %s failed: %s\n",
@@ -214,8 +238,14 @@ class Player {
                 if (buffered) refill();
                 else prebuffer = true;
             } else if (buffered) reserve.update(Clock::now(), false);
+            int blockPeak = 0;
             for (int i = 0; i < n * sink->channels; ++i)
-                peak = std::max(peak, std::abs(int(block[i])));
+                blockPeak = std::max(blockPeak, std::abs(int(block[i])));
+            peak = std::max(peak, blockPeak);
+            // Voice and fallback guidance can also write to the media device.
+            // Ignore digital silence from a paused stream that stays open.
+            if (gate && gate->load() == MusicGate::Open && blockPeak && !stopping.load())
+                outputs.activity->media.written();
             if (n && Clock::now() >= report) {
                 std::fprintf(stderr, "playback device=%s frames_written=%llu underruns=%u stream=%s peak=%d\n",
                              sink->name.c_str(), (unsigned long long)written, pcm.underruns,
@@ -255,6 +285,12 @@ public:
     }
     void enqueue(Block block, unsigned filled) {
         if (block.empty() || !worker.joinable()) return;
+        if (media && outputs.activity) {
+            auto& state = *outputs.activity;
+            if (std::any_of(block.begin(), block.end(), [](int16_t v) { return v != 0; }))
+                state.demand.written();
+            else if (state.gate == MusicGate::Waiting && !state.demand.active()) return;
+        }
         // Two AAC bursts fit even if the playback thread is descheduled.
         const size_t limit = rate * queueChannels * (music ? 900 : 250) / 1000;
         std::lock_guard<std::mutex> lock(mutex);
@@ -435,7 +471,7 @@ public:
 } // namespace
 
 std::unique_ptr<core::IAudioOutput> makeAudioOutput(const char* media, const char* prompt,
-                                                   bool cabin, PromptActivity* activity) {
+                                                   bool cabin, AudioActivity* activity) {
     // audiod owns the persistent navigation route. Only mediaserver
     // requires a ref-counted cabin request from this receiver.
     return std::make_unique<Audio>(Outputs{{media ? media : "", 2, cabin ? &cabinRoute : nullptr},

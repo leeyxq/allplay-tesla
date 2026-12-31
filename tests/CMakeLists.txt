@@ -208,7 +208,7 @@ add_library(vehicle_inputs_test STATIC "${receiver}/vehicle_inputs.cpp"
 target_compile_definitions(vehicle_inputs_test PRIVATE ALLPLAY_INPUTS_TEST=1)
 target_compile_options(vehicle_inputs_test PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(vehicle_inputs_test PUBLIC allplay_core PkgConfig::DBUS
-    Threads::Threads OpenSSL::Crypto)
+    Threads::Threads OpenSSL::Crypto PRIVATE allplay_audio)
 add_executable(test-vehicle-inputs test_vehicle_inputs.cpp)
 target_link_libraries(test-vehicle-inputs PRIVATE vehicle_inputs_test)
 add_executable(test-rootd-adapter-bus test_rootd_adapter_bus.cpp)
@@ -222,13 +222,18 @@ foreach(name IN ITEMS pairing discovery bluetooth reconnect)
 endforeach()
 find_program(DBUS_RUN_SESSION dbus-run-session)
 if(DBUS_RUN_SESSION)
+    add_executable(test-native-playback test_native_playback.cpp)
+    target_compile_options(test-native-playback PRIVATE -UNDEBUG -Wall -Wextra -Wpedantic)
+    target_link_libraries(test-native-playback PRIVATE PkgConfig::DBUS Threads::Threads)
+    add_test(NAME native-playback COMMAND "${DBUS_RUN_SESSION}" -- $<TARGET_FILE:test-native-playback>)
+    set_tests_properties(native-playback PROPERTIES TIMEOUT 10)
     add_test(NAME vehicle-inputs COMMAND "${DBUS_RUN_SESSION}" -- $<TARGET_FILE:test-vehicle-inputs>)
     foreach(name IN ITEMS rootd-adapter-bus rootd-profile rootd-pairing rootd-discovery rootd-bluetooth rootd-reconnect)
         add_test(NAME ${name} COMMAND "${DBUS_RUN_SESSION}" --
                  "$<TARGET_FILE:test-${name}>" --private-bus)
     endforeach()
 else()
-    message(WARNING "dbus-run-session unavailable, skipping the seven private bus tests")
+    message(WARNING "dbus-run-session unavailable, skipping the private bus tests")
 endif()
 
 # Integration helpers need a sample stream, display or a separate test driver.

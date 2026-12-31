@@ -8,6 +8,7 @@ target_compile_options(vehicle_inputs PRIVATE -Wall -Wextra -Wpedantic)
 add_library(allplay_audio STATIC audio_output.cpp media_route.cpp)
 target_compile_options(allplay_audio PRIVATE -Wall -Wextra)
 target_link_libraries(allplay_audio PUBLIC allplay_core PRIVATE PkgConfig::MEDIA PkgConfig::PLAYBACK)
+target_link_libraries(vehicle_inputs PRIVATE allplay_audio)
 
 pkg_check_modules(VIDEO_X11 REQUIRED IMPORTED_TARGET libva libva-x11 x11)
 add_library(native_video STATIC native_video.cpp "${host}/media/ffmpeg_decoder.cpp")

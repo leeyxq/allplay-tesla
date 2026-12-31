@@ -1,7 +1,9 @@
 // Private QtCar ABI. LoadPlugin verifies the exact GUI build first.
 #include "steering_controls.h"
 #include "qtcar_inputs.h"
+#include "qtcar_optional.h"
 #include <QtCore/QElapsedTimer>
+#include <QtCore/QMetaMethod>
 #include <QtCore/QObject>
 #include <QtCore/QPointer>
 #include <QtCore/QVariant>
@@ -104,6 +106,7 @@ class SteeringControls final : public QObject {
     bool promptSelected = false;
 #endif
     PhoneState phone = PhoneState::None;
+    MediaSource currentPlayer = MediaSource::Idle, lastPlayer = MediaSource::QtCar;
     enum class Hold { Ignore, Media, Phone };
     Hold hold[2] = {Hold::Ignore, Hold::Ignore};
     bool phoneButtons = false;
@@ -252,6 +255,13 @@ class SteeringControls final : public QObject {
         manager = voice = nullptr;
     }
 
+    int volumeSource() const {
+        int source;
+        std::memcpy(&source, reinterpret_cast<const unsigned char *>(manager.data())
+                    + volumeSourceOffset, sizeof(source));
+        return source;
+    }
+
     bool phoneKey(Button button) const {
         return (button == Top && phone == PhoneState::Ringing) ||
                (button == Bottom && phone == PhoneState::Active);
@@ -293,18 +303,28 @@ class SteeringControls final : public QObject {
             pressVoice();
             return;
         }
-        const auto action = media[id].action;
+        const auto &binding = media[id];
+        const auto action = binding.action;
         if (action == WheelAction::PlayPause) {
             // mediaPlayPause() instead handles mute during a video call
             // (source 3), and ignores the key during a phone call (2).
-            int source;
-            std::memcpy(&source, reinterpret_cast<const unsigned char *>(manager.data())
-                        + volumeSourceOffset, sizeof(source));
+            const int source = volumeSource();
             if (source == 2 || source == 3) {
                 QMetaObject::invokeMethod(manager, "mediaPlayPause", Qt::DirectConnection);
                 return;
             }
             if (readQtCarValue("GUI_fartOnSteeringButton").toBool()) return;
+        }
+        // A pause ends PCM writes, not the user's choice of player. Track
+        // gestures still follow current playback and can select QtCar again.
+        const auto target = binding.button == Middle ? lastPlayer : currentPlayer;
+        if (target != MediaSource::CarPlay && phone == PhoneState::None) {
+            // Invoke only the slot detached in captureMedia(). Skip the SLOT prefix.
+            const auto *meta = manager->metaObject();
+            const int slot = meta->indexOfSlot(binding.nativeSlot + 1);
+            if (slot >= 0 && meta->method(slot).invoke(manager, Qt::DirectConnection))
+                lastPlayer = MediaSource::QtCar;
+            return;
         }
         // Never fall through to native music on a transient transport failure.
         if (send(opaque, action, true)) send(opaque, action, false);
@@ -366,8 +386,24 @@ public:
     }
 
 #endif
-    void setConnected(bool active) {
+    NativePlayback nativePlayback(NativePlayback observed) const {
+        if (observed != NativePlayback::Unknown || !captured || !manager) return observed;
+        const auto playing = qtcar_optional::readBool(manager, "isMediaPlaying()", "mediaPlaying");
+        if (!playing) return NativePlayback::Unknown;
+        return *playing ? NativePlayback::Playing : NativePlayback::Stopped;
+    }
+
+    bool canPauseMusic() const {
+        return captured && manager && phone == PhoneState::None && volumeSource() == 0 &&
+               zeroMode("GUI_steeringWheelControlsMode", "Normal");
+    }
+
+    void setConnected(bool active, MediaSource source) {
+        if (source == MediaSource::Starting) source = MediaSource::Idle;
+        currentPlayer = source;
+        if (source != MediaSource::Idle) lastPlayer = source;
         if (!active) {
+            lastPlayer = MediaSource::QtCar;
             if (state == State::Idle) return;
             restore(true);
             lastAttempt.invalidate();
@@ -407,14 +443,23 @@ QObject *installSteeringControls(QObject *parent, WheelSend send, void *opaque) 
     return parent && send ? new SteeringControls(parent, send, opaque) : nullptr;
 }
 
-void setSteeringConnected(QObject *controls, bool connected, bool promptPlaying, PhoneState phone) {
+NativePlayback sampleNativePlayback(QObject *controls, NativePlayback observed) {
+    return controls ? static_cast<SteeringControls *>(controls)->nativePlayback(observed) : observed;
+}
+
+bool canPauseNativeMusic(QObject *controls) {
+    return controls && static_cast<SteeringControls *>(controls)->canPauseMusic();
+}
+
+void setSteeringConnected(QObject *controls, bool connected, bool promptPlaying, PhoneState phone,
+                          MediaSource source) {
     if (!controls) return;
 #ifdef ALLPLAY_CARPLAY_ONLY
     // Keep navigation audio but leave the volume target entirely to QtCar.
     (void)promptPlaying;
 #endif
     auto *wheel = static_cast<SteeringControls *>(controls);
-    wheel->setConnected(connected);
+    wheel->setConnected(connected, source);
     if (connected) {
         wheel->setPhone(phone);
 #ifndef ALLPLAY_CARPLAY_ONLY
