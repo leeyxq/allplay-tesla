@@ -1,7 +1,5 @@
 name: Build and release AllPlay Lite
 # 推送 carplay-lite-v* 标签：构建两种包并发布到同一个 Release。
-#   1. 默认完整包（自带启动器与图标注册，CN 2026.26.200.11）
-#   2. CarPlay Only 包（由 RootSSH 等宿主注册插件，不改车机；200.11 与 2026.2.11 两套宿主）
 # 手动触发（workflow_dispatch）只构建并上传为 Actions 产物，不创建 Release。
 on:
   push:
@@ -28,39 +26,37 @@ jobs:
       - name: Build Release and run tests
         run: |
           python3 -B tests/test_qt_snapshot.py
-          QT4_INCLUDE="$RUNNER_TEMP/qt4/usr/include/qt4" ./scripts/build.sh --docker --test --build-dir release
-      - name: Package without device identity
-        run: |
-          mkdir dist
-          docker run --rm --platform linux/amd64 --network none \
-            -v "$PWD:/src:ro" -v "$PWD/build/release:/build" -v "$PWD/dist:/dist" \
-            --user "$(id -u):$(id -g)" -e ALLPLAY_SKIP_IDENTITY=1 local/allplay-tesla:native \
-            cmake --install /build --prefix /dist/allplay-tesla
-          cp LICENSE third_party/AllPlay/THIRD_PARTY_NOTICES*.md dist/allplay-tesla/
-          cd dist
-          test -s allplay-tesla/apps/AllPlayView/libAllPlayView.so
-          test -x allplay-tesla/bin/carplay-allplay
-          if find allplay-tesla \( -type l -o -name '*.pk8' -o -name '*.p7b' -o -name '*.pem' -o -name '*.key' -o -name phone-state -o -name wired-pair \) -print | grep .; then
-            exit 1
-          fi
-          archive=allplay-tesla-lite-amd64-CN-2026.26.200.11.tar.gz
-          tar --owner=0 --group=0 -czf "$archive" allplay-tesla
-          tar -tzf "$archive"
-          sha256sum "$archive" > "$archive.sha256"
-      - name: Build CarPlay Only packages (200.11 and 2026.2.11 hosts)
-        run: |
-          # 脚本会为 default / 2026.2.11 两个宿主 profile 各做一次带测试的隔离构建，
-          # 产物在 dist/carplay-only/，复用上一步已构建的 local/allplay-tesla:native 镜像。
-          QT4_INCLUDE="$RUNNER_TEMP/qt4/usr/include/qt4" ./scripts/build-carplay-only.sh
-          ls -la dist/carplay-only/
-          for f in dist/carplay-only/*.tar.gz; do
-            test -s "$f"
-            tar -tzf "$f" | grep -q '^allplay-carplay-only-[^/]*/apps/AllPlayView/libAllPlayView.so'
-            # CarPlay Only 包不含启动器和注入器：注册由宿主负责
-            if tar -tzf "$f" | grep -E 'restart_media.sh|inject/'; then
-              echo "CarPlay Only package must not contain a launcher: $f"; exit 1
-            fi
+          export QT4_INCLUDE="$RUNNER_TEMP/qt4/usr/include/qt4"
+          for firmware in 2026.26.200.11 2026.26.300.12; do
+            profile=default
+            if [[ "$firmware" == 2026.26.300.12 ]]; then profile="$firmware"; fi
+            ./scripts/build.sh --docker --test --build-dir "$firmware" -DALLPLAY_QTCAR_PROFILE="$profile"
+            mkdir -p "dist/$firmware"
+            (
+              docker run --rm --platform linux/amd64 --network none \
+                -v "$PWD:/src:ro" -v "$PWD/build/$firmware:/build" -v "$PWD/dist/$firmware:/dist" \
+                --user "$(id -u):$(id -g)" -e ALLPLAY_SKIP_IDENTITY=1 local/allplay-tesla:native \
+                cmake --install /build --prefix /dist/allplay-tesla
+              cp LICENSE third_party/AllPlay/THIRD_PARTY_NOTICES*.md dist/allplay-tesla/
+              cd "dist/$firmware"
+              test -s allplay-tesla/apps/AllPlayView/libAllPlayView.so
+              test -x allplay-tesla/bin/carplay-allplay
+              if find allplay-tesla \( -type l -o -name '*.pk8' -o -name '*.p7b' -o -name '*.pem' -o -name '*.key' -o -name phone-state -o -name wired-pair \) -print | grep .; then
+                exit 1
+              fi
+              test -x allplay-tesla/restart_media.sh
+              if [[ "$profile" != default ]]; then
+                cmp "../../cmake/$firmware/qtcar.buildids" "allplay-tesla/compatibility/$firmware/qtcar.buildids"
+              fi
+              archive=allplay-tesla-lite-amd64-CN-$firmware.tar.gz
+              tar --owner=0 --group=0 -czf "$archive" allplay-tesla
+              tar -tzf "$archive"
+              sha256sum "$archive" > "$archive.sha256"
+              mv "$archive" "$archive.sha256" ../
+            )
           done
+          cd dist
+          sha256sum -c *.sha256
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -68,8 +64,6 @@ jobs:
           path: |
             dist/*.tar.gz
             dist/*.sha256
-            dist/carplay-only/*.tar.gz
-            dist/carplay-only/*.sha256
           if-no-files-found: error
       - name: Publish tagged build
         if: startsWith(github.ref, 'refs/tags/')
@@ -81,6 +75,6 @@ jobs:
             flags+=(--prerelease --latest=false)
           fi
           gh release create "$GITHUB_REF_NAME" --verify-tag "${flags[@]}" \
-            --title "AllPlay Lite ${GITHUB_REF_NAME#carplay-lite-} · CN 2026.26.200.11" \
+            --title "AllPlay Lite ${GITHUB_REF_NAME#carplay-lite-} · CN 200.11 / 300.12" \
             --notes-file .github/carplay-lite-notes.md \
-            dist/*.tar.gz dist/*.sha256 dist/carplay-only/*.tar.gz dist/carplay-only/*.sha256
+            dist/*.tar.gz dist/*.sha256

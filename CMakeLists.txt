@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(allplay-tesla VERSION 0.1.4 LANGUAGES C CXX)
+project(allplay-tesla VERSION 0.1.5 LANGUAGES C CXX)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
