@@ -21,4 +21,7 @@
 
 - 使用 Debian Qt 4.8.7 头文件编译，已在焕新 Model 3、国内版 2026.26.200.11 上验证插件加载、配对与投屏。
 - 安装包不含 MFi 私钥和证书，需要可用的 MFi 芯片或合法授权的身份文件。
-- 下载名称含 `amd64-CN` 的压缩包及同名 `.sha256` 文件。对应源码见本页的 Source code。
+- 每个 Release 提供两类包，按使用方式二选一，不要混装：
+  - **默认完整包** `allplay-tesla-lite-amd64-CN-2026.26.200.11.tar.gz`：自带启动器和图标注册，解压到车机 `/tmp/allplay-tesla` 后运行 `restart_media.sh` 即可，适合独立使用。
+  - **CarPlay Only 包** `allplay-carplay-only-<宿主版本>.tar.gz`（`2026.26.200.11` 与 `2026.2.11` 两套）：不含启动器和注入器，图标注册、进程管理和蓝牙由 RootSSH 等宿主负责，AllPlay 不修改车机系统。只有宿主具备注册能力时才能使用，详见仓库 `CARPLAY_ONLY.md`。
+- 每个压缩包都有同名 `.sha256` 文件。对应源码见本页的 Source code。
