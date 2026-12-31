@@ -131,6 +131,19 @@ cmake --install build/hosted-2026.2.11 --prefix "$PWD/build/hosted-2026.2.11/pac
 
 运行 `ctest --test-dir build -R '^(allplay-layout|audio-route)$' --output-on-failure` 检查布局与音频路由。用 `tests/test_allplay_native.sh --qtcar` 在 200.11 隔离宿主检查方向盘提醒、前撞通知增删和 1920 → 1180 → 1920 的窗口变化。测试进程在插件绑定前后调用原厂 `ForwardCollisionChime` 和 `QtCarSceneAudio`，在音频服务入口记录请求，核对前车预警、连续播放、单次播放和显式停止的顺序，确保窗口切换未额外停止蜂鸣。该测试不连接扬声器，无法验证最终出声和音量。
 
+## 2026.26.300.12 完整包
+
+使用 CN 版 2026.26.300.12 的 [布局](cmake/2026.26.300.12/qtcar.layout)、[Build ID](cmake/2026.26.300.12/qtcar.buildids) 和 [AppBox 偏移](cmake/2026.26.300.12/qtcar.appbox)，构建方式与完整包相同，Qt 头文件仍为 4.8.7。
+
+```sh
+QT4_INCLUDE=/path/to/qt4 ./scripts/build.sh --native --test --build-dir 300-2026.26.300.12 \
+    -DALLPLAY_QTCAR_PROFILE=2026.26.300.12
+```
+
+- 三个宿主库的 Build ID 与 200.11 不同。`libc.so.6` 与 200.11 字节相同，`dlopen` 和 `dlerror` 仍为 `0x8f720` 和 `0x8efc0`。
+- `allplay_schedule` 是本次构建的 `allplay_sched4.so` 导出地址（当前为 `0x2770`），编译后由 [VerifyAppBoxSchedule.cmake](cmake/VerifyAppBoxSchedule.cmake) 核对。更换工具链、源码或 moc 输出后须重新构建确认。
+- 安装树在 `compatibility/2026.26.300.12/` 保留三份配置，并像默认完整包一样安装 `inject/`、`restart_media.sh` 和身份文件。
+
 ## 构建环境
 
 目标平台为 Linux x86-64，参考固件为 QtCar 2026.26.200.11。
