@@ -37,7 +37,7 @@ jobs:
                 -v "$PWD:/src:ro" -v "$PWD/build/$firmware:/build" -v "$PWD/dist/$firmware:/dist" \
                 --user "$(id -u):$(id -g)" -e ALLPLAY_SKIP_IDENTITY=1 local/allplay-tesla:native \
                 cmake --install /build --prefix /dist/allplay-tesla
-              cp LICENSE third_party/AllPlay/THIRD_PARTY_NOTICES*.md dist/allplay-tesla/
+              cp LICENSE third_party/AllPlay/THIRD_PARTY_NOTICES*.md "dist/$firmware/allplay-tesla/"
               cd "dist/$firmware"
               test -s allplay-tesla/apps/AllPlayView/libAllPlayView.so
               test -x allplay-tesla/bin/carplay-allplay
